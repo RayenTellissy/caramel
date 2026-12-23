@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Caramel · HTTP benchmark</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:var(--foreground,#202329);font:14px/1.5 var(--font-sans,system-ui,sans-serif);font-variant-numeric:tabular-nums}
+main{max-width:780px;margin:auto}
+header,nav,.heading{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+header{margin-bottom:15px}
+nav{gap:3px;padding:3px;border-radius:var(--radius,8px);background:var(--secondary,#eeeef1)}
+button{cursor:pointer;font:inherit;color:inherit;background:transparent;border:none;border-radius:calc(var(--radius,8px) - 2px);padding:4px 11px;font-size:12px}
+button[aria-pressed=true]{background:var(--card,#fff);box-shadow:0 1px 3px #0002;font-weight:600}
+button:focus-visible{outline:2px solid var(--ring,#3565aa)}
+h2,h3{margin:0;font-size:14px;letter-spacing:-.02em}
+h2{font-size:16px}
+.heading{margin-bottom:6px;padding-top:10px;border-top:1px solid var(--border,#ddd)}
+.small,.labels,footer{font-size:12px;opacity:.78}
+.row{display:grid;grid-template-columns:104px minmax(36px,1fr) 85px 76px;align-items:center;gap:10px;height:30px}
+.row>*:nth-last-child(-n+2){text-align:right}
+.labels{height:20px}
+.track{height:12px;border-radius:3px;background:var(--secondary,#eeeef1)}
+.bar{height:100%;border-radius:3px}
+.name{font-weight:550}
+.rate{font-weight:650}
+section{margin-bottom:15px}
+footer{line-height:1.55;border-top:1px solid var(--border,#ddd);padding-top:10px}
+footer p{margin:0 0 5px}
+details{margin-top:8px;font-size:12px}
+summary{cursor:pointer}
+table{width:100%;border-collapse:collapse;white-space:nowrap}
+th,td{text-align:right;padding:4px;border-bottom:1px solid var(--border,#ddd)}
+th:first-child,td:first-child{text-align:left}
+.scroll{overflow-x:auto}
+@media(max-width:500px){.row{grid-template-columns:77px minmax(24px,1fr) 58px 56px;gap:6px;font-size:12px}.labels{font-size:11px}h2{font-size:15px}.small{font-size:11px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<h2>HTTP throughput and p99 latency</h2>
+<nav aria-label="Concurrent clients">
+<button data-n="1" aria-pressed="false">1 client</button>
+<button data-n="32" aria-pressed="true">32 clients</button>
+</nav>
+</header>
+<div id="plots" aria-live="polite"></div>
+<footer>
+<p id="method"></p>
+<p>Managed adds Caramel’s public guard, limiter, counters and response headers. Go uses net/http. Go (1 P) sets GOMAXPROCS to 1. All servers run separately on loopback with HTTP/1.1 keep-alive.</p>
+<details><summary>Trial ranges and latency percentiles</summary><div class="scroll"><table>
+<thead><tr><th>Server</th><th>Req/s range</th><th>p50 ms</th><th>p95 ms</th><th>p99 ms</th></tr></thead>
+<tbody id="ranges"></tbody></table></div></details>
+</footer>
+</main>
+<script>
+const data={"rows": [{"name": "Caramel", "case": "get", "clients": 1, "rps": 32833.96918963709, "p50_ms": 0.029417, "p95_ms": 0.036833, "p99_ms": 0.047042, "low": 31773.930282976125, "high": 33286.44105408182}, {"name": "Caramel", "case": "post", "clients": 1, "rps": 31709.303132791498, "p50_ms": 0.029416, "p95_ms": 0.040917, "p99_ms": 0.068334, "low": 31003.55756373179, "high": 33443.603559523406}, {"name": "Caramel", "case": "get", "clients": 32, "rps": 179583.06894985665, "p50_ms": 0.165625, "p95_ms": 0.289542, "p99_ms": 0.36225, "low": 156439.72983974323, "high": 188761.90294058807}, {"name": "Caramel", "case": "post", "clients": 32, "rps": 183161.67565545093, "p50_ms": 0.160875, "p95_ms": 0.281917, "p99_ms": 0.356375, "low": 157307.422961851, "high": 190176.78025914507}, {"name": "Managed", "case": "get", "clients": 1, "rps": 31618.57512539675, "p50_ms": 0.030708, "p95_ms": 0.037625, "p99_ms": 0.0485, "low": 30154.477950600478, "high": 32091.91843838929}, {"name": "Managed", "case": "post", "clients": 1, "rps": 31803.018979337936, "p50_ms": 0.0305, "p95_ms": 0.037375, "p99_ms": 0.048875, "low": 30956.074353977634, "high": 32064.65395825448}, {"name": "Managed", "case": "get", "clients": 32, "rps": 173668.61385150437, "p50_ms": 0.164208, "p95_ms": 0.304375, "p99_ms": 0.38525, "low": 147345.06563590077, "high": 183061.692945445}, {"name": "Managed", "case": "post", "clients": 32, "rps": 174746.29558049518, "p50_ms": 0.162333, "p95_ms": 0.301375, "p99_ms": 0.380958, "low": 165762.1352375607, "high": 182483.04553214242}, {"name": "NestJS", "case": "get", "clients": 1, "rps": 34186.47366505145, "p50_ms": 0.028125, "p95_ms": 0.035458, "p99_ms": 0.045042, "low": 32521.802153616598, "high": 35191.64588406329}, {"name": "NestJS", "case": "post", "clients": 1, "rps": 32345.749320442766, "p50_ms": 0.029917, "p95_ms": 0.0375, "p99_ms": 0.04925, "low": 31713.264798571625, "high": 32881.858196986526}, {"name": "NestJS", "case": "get", "clients": 32, "rps": 85820.03869228464, "p50_ms": 0.352042, "p95_ms": 0.452041, "p99_ms": 0.715375, "low": 82181.37406060717, "high": 89241.47840656282}, {"name": "NestJS", "case": "post", "clients": 32, "rps": 78890.54531100449, "p50_ms": 0.37775, "p95_ms": 0.495167, "p99_ms": 0.804375, "low": 75915.87597943595, "high": 81297.28119240212}, {"name": "Go", "case": "get", "clients": 1, "rps": 39155.27485716958, "p50_ms": 0.023708, "p95_ms": 0.036541, "p99_ms": 0.063292, "low": 36402.706503178815, "high": 41452.0483592071}, {"name": "Go", "case": "post", "clients": 1, "rps": 38801.27689265787, "p50_ms": 0.024208, "p95_ms": 0.035792, "p99_ms": 0.055375, "low": 34708.06542031287, "high": 41237.29810218849}, {"name": "Go", "case": "get", "clients": 32, "rps": 156752.3880639177, "p50_ms": 0.18325, "p95_ms": 0.381084, "p99_ms": 0.70775, "low": 149445.08992247452, "high": 159236.5657823557}, {"name": "Go", "case": "post", "clients": 32, "rps": 156528.61788194676, "p50_ms": 0.17975, "p95_ms": 0.391333, "p99_ms": 0.733125, "low": 146021.69600670258, "high": 159329.95258536362}, {"name": "Go (1 P)", "case": "get", "clients": 1, "rps": 49539.613987327815, "p50_ms": 0.019458, "p95_ms": 0.025916, "p99_ms": 0.0315, "low": 44441.98891712745, "high": 50411.7374304656}, {"name": "Go (1 P)", "case": "post", "clients": 1, "rps": 46963.34736912105, "p50_ms": 0.02075, "p95_ms": 0.027167, "p99_ms": 0.037084, "low": 43956.9001738797, "high": 47840.322584163696}, {"name": "Go (1 P)", "case": "get", "clients": 32, "rps": 143730.19302753892, "p50_ms": 0.218292, "p95_ms": 0.419959, "p99_ms": 0.613583, "low": 111791.68659288855, "high": 154453.9028378341}, {"name": "Go (1 P)", "case": "post", "clients": 32, "rps": 140146.7458846962, "p50_ms": 0.226958, "p95_ms": 0.417667, "p99_ms": 0.509041, "low": 119820.63999864015, "high": 144389.8504223609}], "cpu": "Apple M5", "rounds": 5, "duration": 2, "count": 18084384, "errors": 0};
+const servers=["Caramel","Managed","NestJS","Go","Go (1 P)"];
+const colors=["var(--chart-1,#ba611a)","var(--chart-2,#968136)","var(--chart-3,#bc4268)","var(--chart-4,#207f98)","var(--chart-5,#6854ac)"];
+const fmt=x=>Math.round(x).toLocaleString("en-US");
+const plots=document.getElementById("plots");
+const ranges=document.getElementById("ranges");
+const buttons=document.querySelectorAll("button");
+function draw(n){
+  for(const button of buttons)button.setAttribute("aria-pressed",Number(button.dataset.n)===n);
+  const rows=data.rows.filter(r=>r.clients===n);
+  const max=Math.max(...rows.map(r=>r.rps));
+  plots.replaceChildren();
+  ranges.replaceChildren();
+  for(const [key,title,desc] of [["get","GET /v1/items/42","Path ID and Boolean query"],["post","POST /v1/quotes","JSON validation and calculation"]]){
+    const section=document.createElement("section");
+    section.innerHTML=`<div class="heading"><h3>${title}</h3><span class="small">${desc}</span></div>
+      <div class="row labels"><span>Server</span><span></span><span>Req/s</span><span>p99 ms</span></div>`;
+    ranges.insertAdjacentHTML("beforeend",`<tr><th colspan="5">${title}</th></tr>`);
+    servers.forEach((name,i)=>{
+      const r=rows.find(x=>x.case===key&&x.name===name);
+      section.insertAdjacentHTML("beforeend",`<div class="row"><span class="name">${name}</span>
+        <div class="track" aria-hidden="true"><div class="bar" style="background:${colors[i]};width:${100*r.rps/max}%"></div></div>
+        <span class="rate">${fmt(r.rps)}</span><span>${r.p99_ms.toFixed(3)}</span></div>`);
+      ranges.insertAdjacentHTML("beforeend",`<tr><td>${name}</td><td>${fmt(r.low)}–${fmt(r.high)}</td><td>${r.p50_ms.toFixed(3)}</td><td>${r.p95_ms.toFixed(3)}</td><td>${r.p99_ms.toFixed(3)}</td></tr>`);
+    });
+    plots.appendChild(section);
+  }
+}
+if(data){
+  document.getElementById("method").textContent=`${data.cpu} · Medians of ${data.rounds} trials lasting ${data.duration} s each. ${fmt(data.count)} timed responses across both client counts. ${fmt(data.errors)} errors including warmup.`;
+  for(const button of buttons)button.addEventListener("click",()=>draw(Number(button.dataset.n)));
+  draw(32);
+}
+</script>
+</body>
+</html>

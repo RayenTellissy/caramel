@@ -1,0 +1,4 @@
+Package {
+    name: "caramelcli"
+    entry: "caramelcli.main"
+}

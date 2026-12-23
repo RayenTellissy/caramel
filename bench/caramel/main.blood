@@ -1,0 +1,52 @@
+namespace benchapi
+
+@derive(std.Json, Copy)
+pub struct Item {
+    pub id: i64,
+    pub active: bool,
+}
+
+@derive(std.Json, Copy)
+pub struct Order {
+    pub quantity: i64,
+    pub unit_price: i64,
+}
+
+@derive(std.Json, Copy)
+pub struct Quote { pub total: i64 }
+
+@derive(http.Api)
+@http.api(prefix: "/v1")
+pub service Bench {
+    @http.get(path: "/items/{id}")
+    fn item(id: i64, active: bool) -> Item
+
+    @http.post(path: "/quotes", status: 200, max_body: 4096)
+    @http.body(input)
+    fn quote(input: Order) -> Quote fails { http.Answered }
+}
+
+pub layer Controller: Bench {
+    fn item(id: i64, active: bool) -> Item { Item { id, active } }
+
+    fn quote(input: Order) -> Quote fails { http.Answered } {
+        caramel.require(input.quantity >= 1 && input.quantity <= 1_000_000, "quantity", "Out of range.")?
+        caramel.require(input.unit_price >= 1 && input.unit_price <= 1_000_000, "unit_price", "Out of range.")?
+        Quote { total: input.quantity * input.unit_price }
+    }
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict, std.Malformed, std.Overflow } {
+    let cfg = caramel.Config { api: Bench.contract(), docs: false }
+    provide { std.sys.Host, Controller, Bench.App } {
+        let port = std.num.parse_u16(std.sys.Env.var("PORT") ?? "0")?
+        if std.sys.Env.var("CARAMEL_MANAGED") == .Some("1") {
+            let limits = caramel.Operations { requests_per_second: 1_000_000, burst: 1_000_000 }
+            provide { caramel.Public, caramel.Defaults, caramel.Managed(move cfg, limits) } {
+                caramel.serve(port)?
+            }
+        } else {
+            provide { caramel.App(move cfg) } { caramel.serve(port)? }
+        }
+    }
+}

@@ -1,0 +1,124 @@
+namespace caramel
+
+/// Use the contract from the service that provides the inner http.App.
+pub struct Config {
+    pub api: http.ApiContract,
+    pub models: Vec<Model> = [],
+    pub version: str = "1.0.0",
+    pub docs: bool = true,
+    /// Describes the API in OpenAPI. Enforce authentication through a Guard.
+    pub bearer_auth: bool = false,
+    pub cors: Option<http.CorsConfig> = .None,
+}
+
+priv const DOCS_PATH: str = "/openapi.json"
+/// Reserved only when docs are enabled. An inner app may use sparse IDs.
+pub const DOCS_ROUTE_ID: u32 = http.NO_ROUTE - 1
+
+priv struct Plan {
+    document: str,
+    json_routes: Map<str, Vec<http.Method>>,
+}
+
+priv fn prepare(config: Config) -> Plan {
+    let routes: Map<str, Vec<http.Method>> = Map.new()
+    for ep in config.api.endpoints {
+        if ep.params.any({ p => p.location is .Body }) {
+            routes.push_entry(ep.path.clone(), ep.method)
+        }
+    }
+    Plan {
+        document: if config.docs { openapi(config) } else { "" },
+        json_routes: routes,
+    }
+}
+
+priv fn register(mut b: http.RouterBuilder, config: Config) needs { http.App } fails { http.RouteConflict } {
+    http.App.routes(mut b)?
+    if config.docs { b.add(.Get, DOCS_PATH, DOCS_ROUTE_ID)? }
+}
+
+/// Wrap a generated service once. Blood's router owns matching and path decoding.
+pub layer App(move config: Config): http.App needs { http.App } {
+    let plan: Plan = prepare(config)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        register(mut b, config)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if config.cors is .Some(cors) {
+            if req.cors_preflight(cors) is .Some(preflight) { return preflight }
+        }
+        let response = normalize(dispatch(mut req, plan))
+        if config.cors is .Some(cors) { req.apply_cors(mut response, cors) }
+        response
+    }
+}
+
+priv fn media_type(value: str) -> str {
+    let end = value.find(";") ?? value.len()
+    std.text.lower(value[..end].trim())
+}
+
+priv fn dispatch(mut req: http.Request, plan: Plan) -> http.Response needs { http.App } {
+    if !plan.document.is_empty() && req.route_id == DOCS_ROUTE_ID {
+        return http.Response.ok(plan.document.clone()).with_content_type("application/json")
+    }
+
+    if plan.json_routes.get_view(req.pattern) is .Some(methods) {
+        if methods.contains(req.method()) && (repeated(req, "Content-Type") || media_type(req.header("Content-Type") ?? "") != "application/json") {
+            return http.problem(415, "Expected Content-Type application/json")
+        }
+    }
+
+    http.App.handle(mut req)
+}
+
+priv fn normalize(move response: http.Response) -> http.Response {
+    if response.status < 400 { return response }
+    if response.status < 500 && media_type(response.content_type) == http.PROBLEM_MEDIA_TYPE {
+        return response
+    }
+    // Preserve protocol headers such as Allow and Retry-After, never a private error body.
+    let safe = http.Response.status_problem(response.status)
+    safe.headers = response.headers
+    safe
+}
+
+/// Stop a typed handler with a field-specific 422 response.
+pub fn require(ok: bool, field: str, message: str) fails { http.Answered } {
+    if !ok {
+        let problem = http.ProblemDetails.from_status(422)
+        problem.detail = message.clone()
+        let failure = FieldProblem { problem, field: field.clone() }
+        fail http.Answered { answer: http.Response.problem_json(422, failure) }
+    }
+}
+
+@derive(std.Json)
+pub struct FieldProblem {
+    @std.Json(flatten: true) pub problem: http.ProblemDetails,
+    pub field: str,
+}
+
+/// Listen on loopback by default and drain requests on SIGINT or SIGTERM. Port zero selects a free port.
+pub fn serve(port: u16 = 8080, options: http.ServeOptions = http.ServeOptions {})
+    needs { http.App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio }
+    fails { std.sys.IoError, http.RouteConflict } {
+    serve_with_tick(port, options, { _ => .Continue })?
+}
+
+/// Run bounded maintenance between reactor turns. Configure options.tick_ms for idle ticks.
+pub fn serve_with_tick(port: u16, options: http.ServeOptions, tick: |u64| -> http.TickAction)
+    needs { http.App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio }
+    fails { std.sys.IoError, http.RouteConflict } {
+    let listener = http.listen_on(options.addr, port)?
+    defer { std.sys.Net.close(move listener) ?? () }
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
+    let actual = std.sys.Net.local_port(listener)?
+    let host = std.sys.Ipv4Addr.from_bits(options.addr)
+    std.sys.Stdio.eprintln("Listening on http://$host:$actual")
+    http.serve_on_signals(listener, signals, options, tick)?
+}

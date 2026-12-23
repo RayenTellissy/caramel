@@ -1,0 +1,115 @@
+namespace caramel
+
+@derive(std.Json)
+pub struct Item { pub label: str }
+
+@derive(std.Json)
+pub struct Batch { pub items: Vec<Item>, pub cursor: Option<str> }
+
+@derive(http.Api, caramel.Models)
+pub service Catalog {
+    @http.post(path: "/items")
+    @http.body(batch)
+    fn echo(batch: Batch) -> Batch
+
+    @http.get(path: "/items")
+    fn index() -> str
+
+    @http.get(path: "/busy")
+    fn busy() -> http.Response
+}
+
+priv layer CatalogFixture: Catalog {
+    fn echo(batch: Batch) -> Batch { batch.clone() }
+    fn index() -> str { "index" }
+    fn busy() -> http.Response {
+        http.problem(503, "internal database name").with_header("Retry-After", "30")
+    }
+}
+
+test "5xx bodies are redacted and Retry-After survives" {
+    provide { CatalogFixture, Catalog.App, App(Config { api: Catalog.contract() }) } {
+        let response = http.call_req(http.TestReq.get("/busy"))
+        assert response.status == 503
+        assert response.content_type() == .Some("application/problem+json")
+        assert response.header("Retry-After") == .Some("30")
+        assert response.json<http.ProblemDetails>()?.status == .Some(503)
+        assert !response.body_text()?.contains("internal database name")
+    }
+}
+
+test "CORS applies on preflight and API errors for the configured origin" {
+    let origin = "https://client.example"
+    let config = Config {
+        api: Catalog.contract(),
+        cors: .Some(http.CorsConfig { allow_origins: [origin.clone()], allow_headers: "Content-Type" }),
+    }
+    provide { CatalogFixture, Catalog.App, App(move config) } {
+        let pre = http.call_req(http.TestReq.options("/items")
+            .header("Origin", origin)
+            .header("Access-Control-Request-Method", "POST"))
+        assert pre.status == 204
+        assert pre.header("Access-Control-Allow-Origin") == .Some(origin)
+        assert pre.header("Access-Control-Allow-Headers") == .Some("Content-Type")
+        let missing = http.call_req(http.TestReq.get("/missing").header("Origin", origin))
+        assert missing.status == 404
+        assert missing.header("Access-Control-Allow-Origin") == .Some(origin)
+        let denied = http.call_req(http.TestReq.get("/items").header("Origin", "https://other.example"))
+        assert !denied.has_header("Access-Control-Allow-Origin")
+    }
+}
+
+test "JSON media policy only applies to the matching method and accepts parameters" {
+    provide { CatalogFixture, Catalog.App, App(Config { api: Catalog.contract() }) } {
+        let index = http.call_req(http.TestReq.get("/items"))
+        assert index.status == 200 && index.body_text()? == "index"
+        let body = r#"{"items":[{"label":"hello"}],"cursor":null}"#
+        let wrong = http.call_req(http.TestReq.post("/items").header("Content-Type", "application/jsonp").body_text(body))
+        assert wrong.status == 415
+        let sent = http.call_req(http.TestReq.post("/items")
+            .header("Content-Type", "Application/JSON; charset=UTF-8").body_text(body))
+        assert sent.status == 200
+        assert sent.json<Batch>()?.items[0].label == "hello"
+    }
+}
+
+test "disabling docs removes the route, and CORS is off by default" {
+    provide { CatalogFixture, Catalog.App, App(Config { api: Catalog.contract(), docs: false }) } {
+        let response = http.call_req(http.TestReq.get("/openapi.json").header("Origin", "https://client.example"))
+        assert response.status == 404
+        assert !response.has_header("Access-Control-Allow-Origin")
+    }
+}
+
+test "model derivation follows nested vectors and optional fields" {
+    let config = Config { api: Catalog.contract(), models: Catalog.models(), version: "2.0.0" }
+    let doc = std.json.Value.parse(openapi(config))?
+    assert doc.get("info")?.get("version")?.as_str() == .Some("2.0.0")
+    let models = doc.get("components")?.get("schemas")?
+    assert models.get("Item")?.get("properties")?.get("label")?.get("type")?.as_str() == .Some("string")
+    let batch = models.get("Batch")?
+    assert batch.get("required")?.encode() == r#"["items"]"#
+    let props = batch.get("properties")?
+    assert props.get("items")?.get("items")?.get(r#"$ref"#)?.as_str() == .Some("#/components/schemas/Item")
+    assert props.get("cursor")?.get("anyOf")?.at(1)?.get("type")?.as_str() == .Some("null")
+}
+
+priv layer Numbered: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/one", 1)?
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.route_id == 1 { return http.Response.ok("one") }
+        http.Response.status(404)
+    }
+}
+
+test "docs route coexists with a custom one-based router" {
+    let config = Config { api: http.ApiContract { name: "Numbered" } }
+    provide { Numbered, App(move config) } {
+        assert http.call_req(http.TestReq.get("/one")).body_text()? == "one"
+        assert http.call_req(http.TestReq.get("/openapi.json")).status == 200
+        let head = http.call_req(http.TestReq.head("/openapi.json"))
+        assert head.status == 200 && head.body_text()? == ""
+    }
+}

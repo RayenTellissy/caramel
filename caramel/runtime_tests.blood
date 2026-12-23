@@ -1,0 +1,80 @@
+namespace caramel
+
+priv fn grants() -> Vec<Rule> {
+    [
+        Rule.read("/items", ["reader", "editor"]),
+        Rule { method: .Post, pattern: "/items", roles: ["editor"] },
+        Rule { method: .Get, pattern: "/metrics", roles: ["editor"] },
+    ]
+}
+
+priv fn credentials() -> Vec<Credential> {
+    [
+        Credential { token: "read-fixture", principal: Principal { subject: "r", role: "reader" } },
+        Credential { token: "write-fixture", principal: Principal { subject: "w", role: "editor" } },
+    ]
+}
+
+test "guards run before JSON pipes, use templates, secure docs and keep denial telemetry" {
+    let cfg = Config { api: Catalog.contract() }
+    provide { std.sys.Clock.Live, CatalogFixture, Catalog.App, StaticTokens(credentials()), Roles(grants()), Defaults, Managed(move cfg, Operations {}) } {
+        let missing = http.call_req(http.TestReq.post("/items").body_text("bad"))
+        assert missing.status == 401
+        assert missing.header("WWW-Authenticate") == .Some("Bearer")
+        assert missing.header("X-Request-ID") == .Some("1")
+        let wrong = http.call_req(http.TestReq.post("/items").bearer("read-fixture"))
+        assert wrong.status == 403
+        assert http.call_req(http.TestReq.get("/items").bearer("read-fixture")).status == 200
+        assert http.call_req(http.TestReq.post("/items").bearer("write-fixture")).status == 415
+        assert http.call_req(http.TestReq.get("/openapi.json").bearer("write-fixture")).status == 403
+        let stats = Stats.snapshot()
+        assert stats.requests == 5 && stats.client_errors == 4
+        let metrics = http.call_req(http.TestReq.get("/metrics").bearer("write-fixture"))
+        assert metrics.status == 200
+        assert metrics.body_text()?.contains("caramel_client_errors_total 4\n")
+        assert metrics.header("X-Content-Type-Options") == .Some("nosniff")
+    }
+}
+
+test "ambiguous credentials and content types are rejected" {
+    let cfg = Config { api: Catalog.contract() }
+    provide { std.sys.Clock.Live, CatalogFixture, Catalog.App, StaticTokens(credentials()), Roles(grants()), Defaults, Managed(move cfg, Operations {}) } {
+        let duplicate = http.TestReq.get("/items").header("Authorization", "Bearer write-fixture").header("Authorization", "Bearer read-fixture")
+        assert http.call_req(duplicate).status == 401
+        let types = http.TestReq.post("/items").bearer("write-fixture").body_json(r#"{"items":[]}"#).header("Content-Type","text/plain")
+        assert http.call_req(types).status == 415
+    }
+}
+
+test "a saturated limiter preserves probes and records 429s" {
+    let cfg = Config { api: Catalog.contract(), docs: false }
+    let opts = Operations { requests_per_second: 1, burst: 1 }
+    provide { std.sys.Clock.Live, CatalogFixture, Catalog.App, Public, Defaults, Managed(move cfg, opts) } {
+        assert http.call_req(http.TestReq.get("/items")).status == 200
+        let busy = http.call_req(http.TestReq.get("/items"))
+        assert busy.status == 429 && busy.header("Retry-After") == .Some("1")
+        assert http.call_req(http.TestReq.get("/livez")).status == 200
+        assert http.call_req(http.TestReq.get("/readyz")).status == 200
+        assert Stats.snapshot().throttled == 1
+    }
+}
+
+test "GET and HEAD share explicit read grants while exact rules stay exact" {
+    let cfg = Config { api: Catalog.contract() }
+    provide { std.sys.Clock.Live, CatalogFixture, Catalog.App, StaticTokens(credentials()), Roles(grants()), Defaults, Managed(move cfg, Operations {}) } {
+        assert http.call_req(http.TestReq.head("/items").bearer("read-fixture")).status == 200
+        assert http.call_req(http.TestReq.head("/metrics").bearer("write-fixture")).status == 403
+        assert http.call_req(http.TestReq.head("/items")).status == 401
+    }
+}
+
+test "CORS preflights respect the same limit as real requests" {
+    let cfg = Config { api: Catalog.contract(), cors: .Some(http.CorsConfig { allow_origins: ["https://client.example"] }) }
+    let opts = Operations { requests_per_second: 1, burst: 1 }
+    provide { std.sys.Clock.Live, CatalogFixture, Catalog.App, Public, Defaults, Managed(move cfg, opts) } {
+        let request = http.TestReq.options("/items").header("Origin", "https://client.example").header("Access-Control-Request-Method", "POST")
+        assert http.call_req(request).status == 204
+        assert http.call_req(request).status == 429
+        assert Stats.snapshot().throttled == 1
+    }
+}

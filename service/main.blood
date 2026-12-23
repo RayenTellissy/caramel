@@ -1,0 +1,75 @@
+namespace serviceapp
+
+pub struct InvalidSettings { pub field: str }
+
+priv fn safe_key(value: str, min_size: u64, max_size: u64) -> bool {
+    if value.len() < min_size || value.len() > max_size { return false }
+    let bytes: [u8] = value
+    for b in bytes {
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') { continue }
+        if b != '-' && b != '.' && b != '_' && b != '~' { return false }
+    }
+    true
+}
+
+priv fn keys(admin: str, reader: Option<str>) -> Vec<caramel.Credential> fails { InvalidSettings } {
+    if !safe_key(admin, 32, 128) { fail InvalidSettings { field: "CARAMEL_ADMIN_TOKEN" } }
+    let result = [caramel.Credential { token: admin.clone(), principal: caramel.Principal { subject: "admin", role: "admin" } }]
+    if reader is .Some(token) {
+        if !safe_key(token, 32, 128) || token == admin { fail InvalidSettings { field: "CARAMEL_READER_TOKEN" } }
+        result.push(caramel.Credential { token: token.clone(), principal: caramel.Principal { subject: "reader", role: "reader" } })
+    }
+    result
+}
+
+priv fn policy() -> Vec<caramel.Rule> {
+    [
+        caramel.Rule.read("/v1/notes", ["admin", "reader"]),
+        caramel.Rule.read("/v1/notes/{id}", ["admin", "reader"]),
+        caramel.Rule { method: .Post, pattern: "/v1/notes", roles: ["admin"] },
+        caramel.Rule.read("/v1/activity", ["admin"]),
+        caramel.Rule.read("/v1/events", ["admin"]),
+        caramel.Rule.read("/openapi.json", ["admin"]),
+        caramel.Rule.read("/metrics", ["admin"]),
+    ]
+}
+
+priv fn config() -> caramel.Config {
+    caramel.Config { api: Notes.contract(), models: Notes.models(), bearer_auth: true }
+}
+
+priv layer Telemetry: caramel.Hooks needs { sql.Db, std.sys.Stdio } {
+    fn ready() -> bool {
+        (sql"SELECT count(*) FROM (SELECT id FROM notes LIMIT 1)".scalar<i64>() ?? -1) >= 0
+    }
+    fn before(_ctx: caramel.Context, _req: http.Request) fails { http.Answered } {}
+    fn after(_ctx: caramel.Context, mut response: http.Response) {
+        let current = std.mem.replace(mut response, http.Response.ok(""))
+        response = current.with_header("X-API-Version", "1")
+    }
+    fn observe(event: caramel.Event) { std.sys.Stdio.eprintln(std.json.encode(event)) }
+}
+
+pub fn main() fails { InvalidSettings, cache.Error, sql.Error, std.sys.IoError, http.RouteConflict, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } {
+        if std.os.args() == ["--openapi"] {
+            std.sys.Stdio.write_out(caramel.openapi(config()))?
+            return
+        }
+        let credentials = keys(std.sys.Env.var("CARAMEL_ADMIN_TOKEN") ?? "", std.sys.Env.var("CARAMEL_READER_TOKEN"))?
+        let port = std.num.parse_u16(std.sys.Env.var("PORT") ?? "8080")?
+        let path = std.sys.Env.var("CARAMEL_DB") ?? "caramel.db"
+        if path.trim().is_empty() { fail InvalidSettings { field: "CARAMEL_DB" } }
+        provide { sql.sqlite.Open(path, sql.sqlite.OpenOptions {}), SqlRepository,
+                  Cached(cache.Config { max_entries: 512, ttl_ns: 30_000_000_000 }), Controller, Notes.App,
+                  caramel.StaticTokens(move credentials), caramel.Roles(policy()), Telemetry,
+                  caramel.Managed(config(), caramel.Operations {}) } {
+            migrate()?
+            let options = http.ServeOptions { max_conns: 256, tick_ms: .Some(1000), drain_ms: 5000 }
+            caramel.serve_with_tick(port, options, { _ =>
+                if (try publish()).is_err() { std.sys.Stdio.eprintln("Activity delivery failed. Retrying next tick.") }
+                .Continue
+            })?
+        }
+    }
+}

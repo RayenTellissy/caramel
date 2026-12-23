@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Caramel · HTTP benchmark</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:var(--foreground,#202329);font:14px/1.5 var(--font-sans,system-ui,sans-serif);font-variant-numeric:tabular-nums}
+main{max-width:780px;margin:auto}
+header,nav,.heading{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+header{margin-bottom:15px}
+nav{gap:3px;padding:3px;border-radius:var(--radius,8px);background:var(--secondary,#eeeef1)}
+button{cursor:pointer;font:inherit;color:inherit;background:transparent;border:none;border-radius:calc(var(--radius,8px) - 2px);padding:4px 11px;font-size:12px}
+button[aria-pressed=true]{background:var(--card,#fff);box-shadow:0 1px 3px #0002;font-weight:600}
+button:focus-visible{outline:2px solid var(--ring,#3565aa)}
+h2,h3{margin:0;font-size:14px;letter-spacing:-.02em}
+h2{font-size:16px}
+.heading{margin-bottom:6px;padding-top:10px;border-top:1px solid var(--border,#ddd)}
+.small,.labels,footer{font-size:12px;opacity:.78}
+.row{display:grid;grid-template-columns:104px minmax(36px,1fr) 85px 76px;align-items:center;gap:10px;height:30px}
+.row>*:nth-last-child(-n+2){text-align:right}
+.labels{height:20px}
+.track{height:12px;border-radius:3px;background:var(--secondary,#eeeef1)}
+.bar{height:100%;border-radius:3px}
+.name{font-weight:550}
+.rate{font-weight:650}
+section{margin-bottom:15px}
+footer{line-height:1.55;border-top:1px solid var(--border,#ddd);padding-top:10px}
+footer p{margin:0 0 5px}
+details{margin-top:8px;font-size:12px}
+summary{cursor:pointer}
+table{width:100%;border-collapse:collapse;white-space:nowrap}
+th,td{text-align:right;padding:4px;border-bottom:1px solid var(--border,#ddd)}
+th:first-child,td:first-child{text-align:left}
+.scroll{overflow-x:auto}
+@media(max-width:500px){.row{grid-template-columns:77px minmax(24px,1fr) 58px 56px;gap:6px;font-size:12px}.labels{font-size:11px}h2{font-size:15px}.small{font-size:11px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<h2>HTTP throughput and p99 latency</h2>
+<nav aria-label="Concurrent clients">
+<button data-n="1" aria-pressed="false">1 client</button>
+<button data-n="32" aria-pressed="true">32 clients</button>
+</nav>
+</header>
+<div id="plots" aria-live="polite"></div>
+<footer>
+<p id="method"></p>
+<p>Managed adds Caramel’s public guard, limiter, counters and response headers. Go uses net/http. Go (1 P) sets GOMAXPROCS to 1. All servers run separately on loopback with HTTP/1.1 keep-alive.</p>
+<details><summary>Trial ranges and latency percentiles</summary><div class="scroll"><table>
+<thead><tr><th>Server</th><th>Req/s range</th><th>p50 ms</th><th>p95 ms</th><th>p99 ms</th></tr></thead>
+<tbody id="ranges"></tbody></table></div></details>
+</footer>
+</main>
+<script>
+const data=/*DATA*/null;
+const servers=["Caramel","Managed","NestJS","Go","Go (1 P)"];
+const colors=["var(--chart-1,#ba611a)","var(--chart-2,#968136)","var(--chart-3,#bc4268)","var(--chart-4,#207f98)","var(--chart-5,#6854ac)"];
+const fmt=x=>Math.round(x).toLocaleString("en-US");
+const plots=document.getElementById("plots");
+const ranges=document.getElementById("ranges");
+const buttons=document.querySelectorAll("button");
+function draw(n){
+  for(const button of buttons)button.setAttribute("aria-pressed",Number(button.dataset.n)===n);
+  const rows=data.rows.filter(r=>r.clients===n);
+  const max=Math.max(...rows.map(r=>r.rps));
+  plots.replaceChildren();
+  ranges.replaceChildren();
+  for(const [key,title,desc] of [["get","GET /v1/items/42","Path ID and Boolean query"],["post","POST /v1/quotes","JSON validation and calculation"]]){
+    const section=document.createElement("section");
+    section.innerHTML=`<div class="heading"><h3>${title}</h3><span class="small">${desc}</span></div>
+      <div class="row labels"><span>Server</span><span></span><span>Req/s</span><span>p99 ms</span></div>`;
+    ranges.insertAdjacentHTML("beforeend",`<tr><th colspan="5">${title}</th></tr>`);
+    servers.forEach((name,i)=>{
+      const r=rows.find(x=>x.case===key&&x.name===name);
+      section.insertAdjacentHTML("beforeend",`<div class="row"><span class="name">${name}</span>
+        <div class="track" aria-hidden="true"><div class="bar" style="background:${colors[i]};width:${100*r.rps/max}%"></div></div>
+        <span class="rate">${fmt(r.rps)}</span><span>${r.p99_ms.toFixed(3)}</span></div>`);
+      ranges.insertAdjacentHTML("beforeend",`<tr><td>${name}</td><td>${fmt(r.low)}–${fmt(r.high)}</td><td>${r.p50_ms.toFixed(3)}</td><td>${r.p95_ms.toFixed(3)}</td><td>${r.p99_ms.toFixed(3)}</td></tr>`);
+    });
+    plots.appendChild(section);
+  }
+}
+if(data){
+  document.getElementById("method").textContent=`${data.cpu} · Medians of ${data.rounds} trials lasting ${data.duration} s each. ${fmt(data.count)} timed responses across both client counts. ${fmt(data.errors)} errors including warmup.`;
+  for(const button of buttons)button.addEventListener("click",()=>draw(Number(button.dataset.n)));
+  draw(32);
+}
+</script>
+</body>
+</html>

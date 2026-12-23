@@ -1,0 +1,79 @@
+namespace example
+
+/// The mount binds a fresh Team for just the nested dispatch. The path segment
+/// selects a team name. It is not proof of membership.
+priv service Team {
+    fn name() -> str
+}
+
+priv layer CurrentTeam(name: str): Team {
+    fn name() -> str { name.clone() }
+}
+
+@derive(std.Json)
+pub struct Receipt {
+    pub team: str,
+    pub size: u64,
+    pub format: str,
+}
+
+@derive(http.Query)
+pub struct Preferences { pub format: str }
+
+@derive(http.Api, caramel.Models)
+pub service Attachments {
+    @http.post(path: "/upload", max_body: 1024, status: 201)
+    @http.cookies(format: "format")
+    @http.raw_body(data)
+    fn upload(format: Option<str>, data: Vec<u8>) -> Receipt
+
+    @http.post(path: "/preferences", max_body: 256)
+    @http.form(settings)
+    fn preferences(settings: Preferences) -> str
+}
+
+priv layer AttachmentController: Attachments needs { Team } {
+    fn upload(format: Option<str>, data: Vec<u8>) -> Receipt {
+        Receipt { team: Team.name(), size: data.len(), format: (format ?? "raw").clone() }
+    }
+    fn preferences(settings: Preferences) -> str {
+        "${Team.name()}:${settings.format}"
+    }
+}
+
+@derive(http.Api)
+pub service Teams {
+    @http.mount(path: "/v1/teams/{team}/attachments")
+    fn attachments(team: str, mut route: http.At<Attachments.Routes>) -> http.Response
+}
+
+priv layer TeamController: Teams {
+    fn attachments(team: str, mut route: http.At<Attachments.Routes>) -> http.Response {
+        provide { CurrentTeam(team), AttachmentController } { Attachments.handle(mut route) }
+    }
+}
+
+test "mounted controllers scope providers per request, with binary bodies, cookies and forms" {
+    let cfg = caramel.Config { api: Teams.contract(), models: Attachments.models() }
+    provide { TeamController, Teams.App, caramel.App(move cfg) } {
+        let alpha = http.TestReq.post("/v1/teams/alpha/attachments/upload")
+            .header("Cookie", "format=compact")
+            .header("Content-Type", "application/octet-stream")
+            .body_bytes([255u8, 0u8, 7u8])
+        let first = http.call_req(alpha)
+        assert first.status == 201
+        let receipt = first.json<Receipt>()?
+        assert receipt.team == "alpha" && receipt.size == 3 && receipt.format == "compact"
+        let beta = http.TestReq.post("/v1/teams/beta/attachments/upload").body_bytes([1u8])
+        let other = http.call_req(beta).json<Receipt>()?
+        assert other.team == "beta" && other.format == "raw"
+        let form = http.TestReq.post("/v1/teams/alpha/attachments/preferences")
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body_text("format=wide")
+        assert http.call_req(form).body_text()? == "alpha:wide"
+        let doc = http.call_req(http.TestReq.get("/openapi.json")).json<std.json.Value>()?
+        let upload = doc.get("paths")?.get("/v1/teams/{team}/attachments/upload")?.get("post")?
+        let content = upload.get("requestBody")?.get("content")?
+        assert content.get("application/octet-stream")?.is_object()
+    }
+}

@@ -1,0 +1,57 @@
+namespace serviceapp
+
+pub service Repository {
+    fn page(after: i64, size: i64) -> Vec<Note> fails { sql.Error }
+    fn find(id: i64) -> Option<Note> fails { sql.Error }
+    fn insert_or_get(reference: str, title: str) -> Note fails { sql.Error }
+    fn events(after: i64) -> Vec<Activity> fails { sql.Error }
+}
+
+pub fn migrate() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([
+        sql.Migration {
+            version: 1, name: "notes",
+            up: "CREATE TABLE notes (id INTEGER PRIMARY KEY, reference TEXT NOT NULL UNIQUE, title TEXT NOT NULL);",
+        },
+        sql.Migration {
+            version: 2, name: "activity",
+            up: "CREATE TABLE pending (note_id INTEGER PRIMARY KEY REFERENCES notes(id)); CREATE TABLE activity (note_id INTEGER PRIMARY KEY REFERENCES notes(id), action TEXT NOT NULL);",
+        },
+    ])?
+}
+
+pub layer SqlRepository: Repository needs { sql.Db } {
+    fn page(after: i64, size: i64) -> Vec<Note> fails { sql.Error } {
+        sql"SELECT id, reference, title FROM notes WHERE id > $after ORDER BY id LIMIT $size".query_as<Note>()?
+    }
+
+    fn find(id: i64) -> Option<Note> fails { sql.Error } {
+        sql"SELECT id, reference, title FROM notes WHERE id = $id".query_opt<Note>()?
+    }
+
+    fn insert_or_get(reference: str, title: str) -> Note fails { sql.Error } {
+        sql.tx_write(|mut tx: sql.Tx| -> Note {
+            let prior = tx.query_opt<Note>(sql"SELECT id, reference, title FROM notes WHERE reference = $reference")?
+            if prior is .Some(row) {
+                row
+            } else {
+                let note = tx.returning_one<Note>(sql"INSERT INTO notes(reference, title) VALUES($reference, $title) RETURNING id, reference, title")?
+                let _ = tx.exec(sql"INSERT INTO pending(note_id) VALUES(${note.id})")?
+                note
+            }
+        })?
+    }
+
+    fn events(after: i64) -> Vec<Activity> fails { sql.Error } {
+        sql"SELECT note_id, action FROM activity WHERE note_id > $after ORDER BY note_id LIMIT 100".query_as<Activity>()?
+    }
+}
+
+/// Process a bounded batch in a single transaction. A failure leaves every event pending.
+pub fn publish() -> i64 needs { sql.Db } fails { sql.Error } {
+    if sql"SELECT count(*) FROM (SELECT note_id FROM pending LIMIT 1)".scalar<i64>()? == 0 { return 0 }
+    sql.tx_write(|mut tx: sql.Tx| -> i64 {
+        let _ = tx.exec(sql"INSERT INTO activity(note_id, action) SELECT note_id, 'created' FROM pending ORDER BY note_id LIMIT 32")?
+        tx.exec(sql"DELETE FROM pending WHERE note_id IN (SELECT note_id FROM pending ORDER BY note_id LIMIT 32)")?
+    })?
+}

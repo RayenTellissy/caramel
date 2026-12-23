@@ -1,0 +1,88 @@
+namespace caramel
+
+/// Only provider-issued subjects are used for access decisions.
+@derive(std.Json, Eq, Show)
+pub struct Principal {
+    pub subject: str,
+    pub role: str,
+}
+
+/// Implement this service with the application's identity provider.
+pub service Identity {
+    fn verify(token: str) -> Option<Principal>
+}
+
+pub service Guard {
+    fn authorize(req: http.Request) -> Principal fails { http.Answered }
+}
+
+/// Deliberately opt in to anonymous access on a public service.
+pub layer Public: Guard {
+    fn authorize(_req: http.Request) -> Principal fails { http.Answered } {
+        Principal { subject: "anonymous", role: "public" }
+    }
+}
+
+pub struct Credential {
+    pub token: str,
+    pub principal: Principal,
+}
+
+/// Local development provider. Reject ambiguous credentials, even across roles.
+pub layer StaticTokens(move keys: Vec<Credential>): Identity {
+    fn verify(token: str) -> Option<Principal> {
+        if token.is_empty() || token.len() > 512 { return .None }
+        let found: Option<Principal> = .None
+        for key in keys {
+            if std.crypto.ct_eq(token, key.token) {
+                if found.is_some() { return .None }
+                found = .Some(key.principal.clone())
+            }
+        }
+        found
+    }
+}
+
+pub struct Rule {
+    pub method: http.Method,
+    pub pattern: str,
+    pub roles: Vec<str>,
+    pub allow_head: bool = false,
+}
+
+/// Grant both GET and its HEAD equivalent. Use exact rules for distinct HEAD handlers.
+pub fn Rule.read(pattern: str, move roles: Vec<str>) -> Rule {
+    Rule { method: .Get, pattern: pattern.clone(), roles, allow_head: true }
+}
+
+/// HTTP already parsed the head. Refuse ambiguous repeated singleton fields.
+priv fn repeated(req: http.Request, name: str) -> bool {
+    let raw = req.rx.view_of()
+    let lines = req.head.headers
+    let span = http.header_in(raw, lines, name) ?? return false
+    let end = lines.off.to_u64() + lines.len.to_u64()
+    let newline = std.bytes.find_byte(raw, span.off.to_u64() + span.len.to_u64(), end, '\n')
+    if newline >= end { return false }
+    let rest = std.bytes.Span { off: (newline + 1).to_u32(), len: (end - newline - 1).to_u32() }
+    (try http.header_in(raw, rest, name)).is_ok()
+}
+
+priv fn challenge() -> http.Answered {
+    http.Answered { answer: http.Response.status_problem(401).with_header("WWW-Authenticate", "Bearer") }
+}
+
+/// Match the router's canonical path template and method. Missing grants deny.
+pub layer Roles(move rules: Vec<Rule>): Guard needs { Identity } {
+    fn authorize(req: http.Request) -> Principal fails { http.Answered } {
+        if repeated(req, "Authorization") { fail challenge() }
+        let token = req.bearer() ?? fail challenge()
+        let identity = Identity.verify(token) ?? fail challenge()
+        for rule in rules {
+            let matches = rule.method == req.method() || (rule.allow_head && rule.method is .Get && req.method() is .Head)
+            if matches && rule.pattern == req.pattern && rule.roles.contains(identity.role) {
+                return identity
+            }
+        }
+        fail http.Answered { answer: http.Response.status_problem(403) }
+    }
+}

@@ -1,0 +1,231 @@
+namespace caramel
+
+/// Produce an OpenAPI 3.1 document from the same contract used for dispatch.
+pub fn openapi(config: Config) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("openapi", "3.1.0")
+    w.field_object("info") { mut info =>
+        info.field_str("title", config.api.name)
+        info.field_str("version", config.version)
+        if !config.api.summary.is_empty() { info.field_str("description", config.api.summary) }
+    }
+    write_paths(mut w, config)
+    if config.bearer_auth {
+        w.field_array("security") { mut items =>
+            items.object() { mut item => item.field_array("bearerAuth") { mut _empty => } }
+        }
+    }
+    w.field_object("components") { mut components =>
+        if config.bearer_auth {
+            components.field_object("securitySchemes") { mut schemes =>
+                schemes.field_object("bearerAuth") { mut scheme =>
+                    scheme.field_str("type", "http")
+                    scheme.field_str("scheme", "bearer")
+                }
+            }
+        }
+        components.field_object("schemas") { mut schemas =>
+            for model in config.models {
+                schemas.field_object(model.name) { mut spec => model_schema(mut spec, model, config.models) }
+            }
+        }
+        components.field_object("responses") { mut responses =>
+            responses.field_object("Problem") { mut error => problem_response(mut error) }
+        }
+    }
+    w.end_object()
+    w.finish()
+}
+
+priv fn problem_response(mut w: std.json.Writer) {
+    w.field_str("description", "Request failed")
+    w.field_object("content") { mut types =>
+        types.field_object(http.PROBLEM_MEDIA_TYPE) { mut value =>
+            value.field_object("schema") { mut spec =>
+                spec.field_str("type", "object")
+                spec.field_object("properties") { mut props =>
+                    for key in ["type", "title", "detail", "instance", "field"] {
+                        props.field_object(key) { mut item => item.field_str("type", "string") }
+                    }
+                    props.field_object("status") { mut code => code.field_str("type", "integer") }
+                }
+            }
+        }
+    }
+}
+
+priv fn write_paths(mut w: std.json.Writer, config: Config) {
+    let groups: Map<str, Vec<u64>> = Map.new()
+    let names: Map<str, u64> = Map.new()
+    for i in 0..config.api.endpoints.len() {
+        let ep = config.api.endpoints[i]
+        groups.push_entry(path_template(ep), i)
+        let count = names.lookup(ep.operation) ?? 0
+        names.insert(ep.operation.clone(), count + 1)
+    }
+    w.field_object("paths") { mut paths =>
+        groups.for_each { pattern, indexes =>
+            paths.field_object(pattern) { mut path =>
+                for i in indexes {
+                    let op = config.api.endpoints[i]
+                    let method = std.text.lower(http.method_name(op.method))
+                    let key = if op.method is .Connect | .Query { "x-$method" } else { method }
+                    path.field_object(key) { mut item =>
+                        if names.lookup(op.operation) == .Some(1) { item.field_str("operationId", op.operation) }
+                        operation(mut item, op, config.models)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn path_template(ep: http.EndpointContract) -> str {
+    for p in ep.params {
+        if p.wildcard {
+            let name = p.wire_name
+            return ep.path.replace("/*$name", "/{$name}").replace("{*$name}", "{$name}")
+        }
+    }
+    ep.path.clone()
+}
+
+priv fn model_schema(mut w: std.json.Writer, model: Model, models: Vec<Model>) {
+    if !model.variants.is_empty() {
+        w.field_str("type", "string")
+        w.field("enum", model.variants)
+        return
+    }
+    w.field_str("type", "object")
+    w.field_object("properties") { mut props =>
+        for f in model.fields {
+            props.field_object(f.name) { mut prop =>
+                if !f.description.is_empty() { prop.field_str("description", f.description) }
+                schema(mut prop, f.type_name, models)
+            }
+        }
+    }
+    w.field_array("required") { mut keys =>
+        for f in model.fields { if f.required { keys.str(f.name) } }
+    }
+}
+
+priv fn operation(mut w: std.json.Writer, ep: http.EndpointContract, models: Vec<Model>) {
+    if !ep.summary.is_empty() { w.field_str("summary", ep.summary) }
+    w.field_array("parameters") { mut params =>
+        for p in ep.params {
+            let location = match p.location {
+                .Path => "path"
+                .Query => "query"
+                .Header => "header"
+                .Cookie => "cookie"
+                _ => continue
+            }
+            params.object() { mut param =>
+                param.field_str("name", p.wire_name)
+                param.field_str("in", location)
+                param.field_bool("required", p.required)
+                param.field_object("schema") { mut value =>
+                    schema(mut value, unwrap(p.type_name, "Option<"), models)
+                }
+            }
+        }
+    }
+    // A handler may also request the raw bytes of its decoded JSON or form body.
+    let decoded = ep.params.any({ p => p.location is .Body | .Form })
+    for p in ep.params {
+        let media = match p.location {
+            .Body => "application/json"
+            .Form => "application/x-www-form-urlencoded"
+            .RawBody if !decoded => "application/octet-stream"
+            _ => continue
+        }
+        w.field_object("requestBody") { mut body =>
+            body.field_bool("required", p.required)
+            content(mut body, media, p.type_name, models)
+        }
+    }
+    w.field_object("responses") { mut responses =>
+        responses.field_object("${ep.status}") { mut success =>
+            let reason = http.reason(ep.status)
+            success.field_str("description", if reason.is_empty() { "HTTP ${ep.status}" } else { reason })
+            let ty = unwrap(ep.response_type, "With<")
+            match ty {
+                "()" | "Response" | "" => ()
+                "str" => content(mut success, "text/plain", "str", models)
+                "Vec<u8>" => content(mut success, "application/octet-stream", ty, models)
+                _ => content(mut success, "application/json", ty, models)
+            }
+        }
+        if (ep.max_body ?? 0) > 0 && ep.status != 413 {
+            responses.field_object("413") { mut limit =>
+                limit.field_str("description", http.reason(413))
+                content(mut limit, "text/plain", "str", models)
+            }
+        }
+        responses.field_object("default") { mut error =>
+            error.field_str(r#"$ref"#, "#/components/responses/Problem")
+        }
+    }
+}
+
+priv fn content(mut w: std.json.Writer, media: str, ty: str, models: Vec<Model>) {
+    w.field_object("content") { mut types =>
+        types.field_object(media) { mut value =>
+            if media != "application/octet-stream" {
+                value.field_object("schema") { mut spec => schema(mut spec, ty, models) }
+            }
+        }
+    }
+}
+
+priv fn unwrap(name: str, prefix: str) -> str {
+    if name.starts_with(prefix) && name.ends_with(">") {
+        return name[prefix.len()..name.len() - 1].clone()
+    }
+    name.clone()
+}
+
+priv fn schema(mut w: std.json.Writer, name: str, models: Vec<Model>) {
+    if name.starts_with("Map<str, ") && name.ends_with(">") {
+        w.field_str("type", "object")
+        w.field_object("additionalProperties") { mut value => schema(mut value, unwrap(name, "Map<str, "), models) }
+        return
+    }
+    if (name.starts_with("Vec<") || name.starts_with("Set<")) && name.ends_with(">") {
+        let set = name.starts_with("Set<")
+        w.field_str("type", "array")
+        if set { w.field_bool("uniqueItems", true) }
+        let inner = unwrap(name, if set { "Set<" } else { "Vec<" })
+        w.field_object("items") { mut item => schema(mut item, inner, models) }
+        return
+    }
+    if name.starts_with("Option<") && name.ends_with(">") {
+        w.field_array("anyOf") { mut variants =>
+            variants.object() { mut inner => schema(mut inner, unwrap(name, "Option<"), models) }
+            variants.object() { mut empty => empty.field_str("type", "null") }
+        }
+        return
+    }
+    match name {
+        "bool" => w.field_str("type", "boolean")
+        "str" => w.field_str("type", "string")
+        "()" => w.field_str("type", "null")
+        "f16" | "f32" | "f64" => w.field_str("type", "number")
+        "i8" | "i16" | "i32" | "i64" => w.field_str("type", "integer")
+        "u8" | "u16" | "u32" | "u64" => {
+            w.field_str("type", "integer")
+            w.field_u64("minimum", 0)
+        }
+        _ => {
+            for model in models {
+                if model.name == name {
+                    w.field_str(r#"$ref"#, "#/components/schemas/$name")
+                    return
+                }
+            }
+            w.field_str("title", name)
+        }
+    }
+}

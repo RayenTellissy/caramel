@@ -1,0 +1,58 @@
+namespace caramel
+
+@derive(std.Json, Copy)
+pub enum ResultState { Ready, Waiting }
+
+@derive(std.Json, Copy)
+pub struct ResultRow { pub state: ResultState }
+
+@derive(std.Json)
+pub struct Report { pub rows: Map<str, ResultRow> }
+
+@derive(http.Query)
+pub struct Filter { pub name: str }
+
+@derive(http.Api, caramel.Models)
+pub service Reports {
+    @http.get(path: "/files/*path", status: 207)
+    fn report(path: str) -> Report
+
+    @http.post(path: "/filter")
+    @http.form(filter)
+    fn search(filter: Filter) -> str
+
+    @http.post(path: "/raw")
+    @http.raw_body(data)
+    fn upload(data: Vec<u8>) -> Vec<u8>
+}
+
+priv fn report_document() -> str {
+    openapi(Config { api: Reports.contract(), models: Reports.models() })
+}
+
+test "string keyed maps refer to nested model and enum components" {
+    let doc = std.json.Value.parse(report_document())?
+    let models = doc.get("components")?.get("schemas")?
+    let rows = models.get("Report")?.get("properties")?.get("rows")?
+    assert rows.get("type")?.as_str() == .Some("object")
+    assert rows.get("additionalProperties")?.get(r#"$ref"#)?.as_str() == .Some("#/components/schemas/ResultRow")
+    let variants = models.get("ResultState")?.get("enum")?
+    assert variants.encode() == r#"["Ready","Waiting"]"#
+    assert std.json.encode(ResultRow { state: .Ready }) == r#"{"state":"Ready"}"#
+}
+
+test "wildcard paths, uncommon statuses, forms and raw bytes use their wire names" {
+    let paths = std.json.Value.parse(report_document())?.get("paths")?
+    let get = paths.get("/files/{path}")?.get("get")?
+    assert get.get("parameters")?.at(0)?.get("name")?.as_str() == .Some("path")
+    let replies = get.get("responses")?
+    assert replies.get_view("413").is_none()
+    assert replies.get("207")?.get("description")?.len() > 0
+    let filter = paths.get("/filter")?.get("post")?.get("requestBody")?.get("content")?
+    assert filter.get("application/x-www-form-urlencoded")?.get("schema")?.is_object()
+    let raw = paths.get("/raw")?.get("post")?
+    let input = raw.get("requestBody")?.get("content")?
+    assert input.get("application/octet-stream")?.is_object()
+    let output = raw.get("responses")?.get("200")?.get("content")?
+    assert output.get("application/octet-stream")?.is_object()
+}

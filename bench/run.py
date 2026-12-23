@@ -1,0 +1,127 @@
+"""Sequential, rotating loopback benchmarks. Run from the workspace root."""
+import argparse
+import contextlib
+import datetime
+import hashlib
+import http.client
+import json
+import os
+import pathlib
+import platform
+import re
+import selectors
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+os.chdir(ROOT)
+servers = {
+    "Caramel": (["bin/bench-caramel"], {"CARAMEL_MANAGED": "0"}),
+    "Managed": (["bin/bench-caramel"], {"CARAMEL_MANAGED": "1"}),
+    "NestJS": (["node", "bench/nest/dist/main.js"], {"NODE_ENV": "production"}),
+    "Go": (["bin/bench-go"], {}),
+    "Go (1 P)": (["bin/bench-go"], {"GOMAXPROCS": "1"}),
+}
+
+
+@contextlib.contextmanager
+def serve(name):
+    command, extra = servers[name]
+    env = {**os.environ, "PORT": "0"}
+    env.pop("GOMAXPROCS", None)
+    with subprocess.Popen(command, env={**env, **extra}, stderr=subprocess.PIPE, text=True) as proc:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(proc.stderr, selectors.EVENT_READ)
+                if not selector.select(15):
+                    raise TimeoutError(f"{name} startup")
+            message = proc.stderr.readline()
+            match = re.fullmatch(r"Listening on http://127\.0\.0\.1:(\d+)\s*", message)
+            if not match:
+                raise RuntimeError(f"{name} startup failed {message}")
+            yield int(match[1])
+            if proc.poll() is not None:
+                raise RuntimeError(f"{name} exited prematurely")
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+
+def verify(name, port):
+    for url, body, status, expected in [
+        ("/v1/items/42?active=true", None, 200, {"id": 42, "active": True}),
+        ("/v1/items/17?active=false", None, 200, {"id": 17, "active": False}),
+        ("/v1/items/x?active=true", None, 404, None),
+        ("/v1/items/42?active=nope", None, 400, None),
+        ("/v1/quotes", '{"quantity":3,"unit_price":125}', 200, {"total": 375}),
+        ("/v1/quotes", '{"quantity":4,"unit_price":50}', 200, {"total": 200}),
+        ("/v1/quotes", '{"quantity":0,"unit_price":3}', 422, None),
+        ("/v1/quotes", '{', 422 if name in ("Caramel", "Managed") else 400, None),
+    ]:
+        with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=3)) as c:
+            c.request("POST" if body else "GET", url, body, {"Content-Type": "application/json"})
+            r = c.getresponse()
+            raw = r.read()
+            if r.status != status or (expected and (json.loads(raw) != expected or r.headers.get_content_type() != "application/json")):
+                raise RuntimeError((url, body, r.status, raw))
+
+
+def output(*args):
+    return subprocess.check_output(args, text=True, stderr=subprocess.STDOUT).strip()
+
+
+def metadata(args):
+    mac = sys.platform == "darwin"
+    files = [p for d in ("caramel", "bench/caramel", "bench/driver", "bench/go") for p in pathlib.Path(d).glob("*.*") if p.is_file()]
+    files += list(map(pathlib.Path, ["package.lock", "bench/nest/main.ts", "bench/nest/package-lock.json", "bench/run.py"]))
+    return dict(started=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                cpu=output("sysctl", "-n", "machdep.cpu.brand_string") if mac else platform.processor(),
+                cores=os.cpu_count(), platform=platform.platform(),
+                memory_bytes=int(output("sysctl", "-n", "hw.memsize")) if mac else None,
+                blood=output(os.environ.get("BLOOD", "blood"), "--version"),
+                node=output("node", "--version"), go=output(os.environ.get("GO", "go"), "version"),
+                nest=json.loads(pathlib.Path("bench/nest/node_modules/@nestjs/core/package.json").read_text())["version"],
+                express=json.loads(pathlib.Path("bench/nest/node_modules/express/package.json").read_text())["version"],
+                rounds=args.rounds, seconds=args.seconds, warmup=args.warmup, clients=[1, 32],
+                sha256={str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(files)})
+
+
+def run():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--warmup", type=float, default=1)
+    parser.add_argument("--seconds", type=float, default=2)
+    parser.add_argument("--verify", action="store_true")
+    parser.add_argument("--output", type=pathlib.Path, default=pathlib.Path("bench/results.json"))
+    args = parser.parse_args()
+    if min(args.rounds, args.seconds, args.warmup) <= 0:
+        parser.error("rounds, seconds and warmup must be positive")
+    names = list(servers)
+    for name in names:
+        with serve(name) as port:
+            verify(name, port)
+            print(name, "passed contract checks", flush=True)
+    if args.verify:
+        return
+    report = {"metadata": metadata(args), "trials": []}
+    tmp = args.output.with_suffix(".partial")
+    for trial in range(args.rounds):
+        cases = [(c, w) for c in report["metadata"]["clients"] for w in ("get", "post")]
+        order = trial % len(names)
+        for name in names[order:] + names[:order]:
+            with serve(name) as port:
+                for clients, case in (reversed(cases) if trial % 2 else cases):
+                    stats = json.loads(output("bin/bench-load", "-port", str(port),
+                                              "-clients", str(clients), "-case", case,
+                                              "-warmup", f"{args.warmup}s", "-duration", f"{args.seconds}s"))
+                    report["trials"].append(dict(round=trial + 1, server=name, clients=clients, case=case, **stats))
+                    print(f"{trial+1} {name:10} {clients:2} {case:4} {stats['rps']:8,.0f} req/s p99 {stats['p99_ms']:.3f} ms", flush=True)
+                    tmp.write_text(json.dumps(report, indent=2) + "\n")
+    tmp.replace(args.output)
+
+
+if __name__ == "__main__":
+    run()

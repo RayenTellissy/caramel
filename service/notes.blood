@@ -1,0 +1,93 @@
+namespace serviceapp
+
+@derive(std.Json, sql.Row, Eq, Show)
+pub struct Note {
+    pub id: i64,
+    pub reference: str,
+    pub title: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct CreateNote {
+    /// Unique client reference. Replay with the same title returns the original note.
+    pub reference: str,
+    pub title: str,
+}
+
+@derive(std.Json, sql.Row)
+pub struct Activity {
+    pub note_id: i64,
+    pub action: str,
+}
+
+@derive(http.Api, caramel.Models)
+@http.api(prefix: "/v1", summary: "Persistent notes with an asynchronous activity feed.")
+pub service Notes {
+    @http.get(path: "/notes", summary: "Read a page of notes in ID order")
+    fn list(after: Option<i64>, limit: Option<i64>) -> Vec<Note> fails { http.Answered }
+
+    @http.get(path: "/notes/{id}", summary: "Read one note")
+    fn get(id: i64) -> Note fails { http.Answered, std.NotFound }
+
+    @http.post(path: "/notes", status: 201, max_body: 4096, summary: "Create a note once per reference")
+    @http.body(input)
+    fn create(input: CreateNote) -> http.With<Note> fails { http.Answered }
+
+    @http.get(path: "/activity", summary: "Read up to 100 published creation events")
+    fn activity(after: Option<i64>) -> Vec<Activity> fails { http.Answered }
+
+    @http.get(path: "/events", summary: "Replay up to 100 events after Last-Event-ID as text/event-stream")
+    @http.headers(last: "Last-Event-ID")
+    fn replay(last: Option<i64>) -> http.Response fails { http.Answered }
+}
+
+priv fn problem(status: u16) -> http.Answered {
+    http.Answered { answer: http.Response.status_problem(status) }
+}
+
+priv fn cursor(after: Option<i64>, field: str) -> i64 fails { http.Answered } {
+    let n = after ?? 0
+    caramel.require(n >= 0, field, "Use a nonnegative ID.")?
+    n
+}
+
+pub layer Controller: Notes needs { Repository } {
+    fn list(after: Option<i64>, limit: Option<i64>) -> Vec<Note> fails { http.Answered } {
+        let start = cursor(after, "after")?
+        let size = limit ?? 20
+        caramel.require(size >= 1 && size <= 100, "limit", "Use a page size from 1 to 100.")?
+        Repository.page(start, size) ?? fail problem(503)
+    }
+
+    fn get(id: i64) -> Note fails { http.Answered, std.NotFound } {
+        let note = Repository.find(id) ?? fail problem(503)
+        note ?? fail std.NotFound {}
+    }
+
+    fn create(input: CreateNote) -> http.With<Note> fails { http.Answered } {
+        let title = input.title.trim()
+        caramel.require(safe_key(input.reference, 1, 80), "reference", "Use 1 to 80 URL-safe characters.")?
+        caramel.require(!title.is_empty() && title.len() <= 200, "title", "Use 1 to 200 UTF-8 bytes.")?
+        let note = Repository.insert_or_get(input.reference, title) ?? fail problem(503)
+        if note.title != title { fail problem(409) }
+        let path = Notes.Url {}.get(note.id)
+        http.With.created(move note).with_header("Location", path)
+    }
+
+    fn activity(after: Option<i64>) -> Vec<Activity> fails { http.Answered } {
+        let start = cursor(after, "after")?
+        Repository.events(start) ?? fail problem(503)
+    }
+
+    fn replay(last: Option<i64>) -> http.Response fails { http.Answered } {
+        let start = cursor(last, "Last-Event-ID")?
+        let batch = Repository.events(start) ?? fail problem(503)
+        let bytes = std.bytes.Bytes.new()
+        for event in batch {
+            http.sse_event(mut bytes, event.action, "${event.note_id}", std.json.encode(event))
+        }
+        let text = std.bytes.to_str(bytes.view_of()) ?? fail problem(500)
+        http.Response.ok(move text).with_content_type("text/event-stream; charset=utf-8")
+    }
+}

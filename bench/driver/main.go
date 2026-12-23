@@ -1,0 +1,170 @@
+// Fixed-concurrency HTTP/1.1 driver. Each worker has at most one outstanding
+// request. Keep the driver's parsing and checks identical for all servers.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"math"
+	"net"
+	"net/http"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+type result struct {
+	latencies   []int64
+	failures    int
+	connections int
+	first       string
+}
+
+type worker struct {
+	address  string
+	request  []byte
+	expected []byte
+	conn     net.Conn
+	reader   *bufio.Reader
+}
+
+func (w *worker) close() {
+	if w.conn != nil {
+		w.conn.Close()
+		w.conn = nil
+	}
+}
+
+func (w *worker) one() error {
+	if w.conn == nil {
+		c, err := net.DialTimeout("tcp4", w.address, 3*time.Second)
+		if err != nil {
+			return err
+		}
+		w.conn = c
+		w.reader = bufio.NewReader(c)
+	}
+	if err := w.conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		return err
+	}
+	if _, err := w.conn.Write(w.request); err != nil {
+		return err
+	}
+	resp, err := http.ReadResponse(w.reader, nil)
+	if err != nil {
+		return err
+	}
+	var buf [128]byte
+	n, err := io.ReadFull(resp.Body, buf[:])
+	resp.Body.Close()
+	if err != io.ErrUnexpectedEOF || resp.StatusCode != 200 || !bytes.Equal(buf[:n], w.expected) || !strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
+		return fmt.Errorf("unexpected response %s %q (%v)", resp.Status, buf[:n], err)
+	}
+	if resp.Close {
+		w.close()
+	}
+	return nil
+}
+
+func main() {
+	port := flag.Int("port", 0, "loopback server port")
+	clients := flag.Int("clients", 32, "concurrent requests")
+	workload := flag.String("case", "get", "get or post")
+	warm := flag.Duration("warmup", time.Second, "untimed warmup")
+	duration := flag.Duration("duration", 3*time.Second, "measurement time")
+	flag.Parse()
+	if *port < 1 || *port > 65535 || *clients < 1 || *duration <= 0 || *warm < 0 {
+		panic("invalid settings")
+	}
+	address := fmt.Sprintf("127.0.0.1:%d", *port)
+	head, expected := "GET /v1/items/42?active=true HTTP/1.1\r\n", `{"id":42,"active":true}`
+	body := ""
+	switch *workload {
+	case "get":
+	case "post":
+		body = `{"quantity":3,"unit_price":125}`
+		expected = `{"total":375}`
+		head = fmt.Sprintf("POST /v1/quotes HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n", len(body))
+	default:
+		panic("unknown workload")
+	}
+	wire := []byte(head + "Host: " + address + "\r\nConnection: keep-alive\r\n\r\n" + body)
+	workers := make([]worker, *clients)
+	for i := range workers {
+		workers[i] = worker{address: address, request: wire, expected: []byte(expected)}
+		defer workers[i].close()
+	}
+	run := func(d time.Duration, timed bool) (result, float64) {
+		parts := make([]result, len(workers))
+		var ready, done sync.WaitGroup
+		ready.Add(*clients)
+		done.Add(*clients)
+		start := make(chan struct{})
+		var until time.Time
+		for i := range workers {
+			go func(w *worker, part *result) {
+				defer done.Done()
+				ready.Done()
+				<-start
+				for {
+					begin := time.Now()
+					if !begin.Before(until) {
+						break
+					}
+					if w.conn == nil {
+						part.connections++
+					}
+					err := w.one()
+					elapsed := time.Since(begin).Nanoseconds()
+					if err != nil {
+						part.failures++
+						if part.first == "" {
+							part.first = err.Error()
+						}
+						w.close()
+					} else if timed {
+						part.latencies = append(part.latencies, elapsed)
+					}
+				}
+			}(&workers[i], &parts[i])
+		}
+		ready.Wait()
+		begin := time.Now()
+		until = begin.Add(d)
+		close(start)
+		done.Wait()
+		seconds := time.Since(begin).Seconds()
+		var total result
+		for _, part := range parts {
+			total.latencies = append(total.latencies, part.latencies...)
+			total.failures += part.failures
+			total.connections += part.connections
+			if total.first == "" {
+				total.first = part.first
+			}
+		}
+		return total, seconds
+	}
+	before, _ := run(*warm, false)
+	r, seconds := run(*duration, true)
+	n := len(r.latencies)
+	if n == 0 {
+		panic("no successful responses: " + r.first)
+	}
+	sort.Slice(r.latencies, func(i, j int) bool { return r.latencies[i] < r.latencies[j] })
+	ms := func(q float64) float64 { return float64(r.latencies[int(math.Ceil(float64(n)*q))-1]) / 1e6 }
+	json.NewEncoder(os.Stdout).Encode(map[string]any{
+		"success": n, "errors": r.failures, "warmup_errors": before.failures, "new_connections": r.connections,
+		"seconds": seconds, "rps": float64(n) / seconds, "p50_ms": ms(.50), "p95_ms": ms(.95), "p99_ms": ms(.99),
+	})
+	if before.failures+r.failures > 0 {
+		fmt.Fprintln(os.Stderr, before.first, r.first)
+		os.Exit(1)
+	}
+}

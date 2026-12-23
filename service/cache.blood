@@ -1,0 +1,43 @@
+namespace serviceapp
+
+pub service CacheStats {
+    fn stats() -> cache.Stats
+}
+
+priv fn new_cache(options: cache.Config) -> std.sync.Shared<std.sync.Mutex<cache.Cache<i64, Note>>> fails { cache.Error } {
+    let store = cache.Cache.new<i64, Note>(options)?
+    std.sync.Shared.new_mutex(move store)
+}
+
+/// Notes are immutable. Only successful single-record reads populate this local cache.
+/// The guard still runs on every request. Pages and the activity feed always query storage.
+pub layer Cached(options: cache.Config): Repository, CacheStats needs { Repository, std.sys.Clock } fails { cache.Error } {
+    let state: std.sync.Shared<std.sync.Mutex<cache.Cache<i64, Note>>> = new_cache(options)?
+
+    fn stats() -> cache.Stats {
+        std.sync.Shared.with_mutex(state, { store => store.stats() })
+    }
+
+    fn find(id: i64) -> Option<Note> fails { sql.Error } {
+        let now = std.sys.Clock.now()
+        let hit = std.sync.Shared.with_mutex(state, { mut store => store.get_at(id, now) })
+        if hit.is_some() { return hit }
+        let result = Repository.find(id)?
+        if result is .Some(note) {
+            let _ = std.sync.Shared.with_mutex(state, { mut store => store.put_at(id, note.clone(), now) })
+        }
+        result
+    }
+
+    fn page(after: i64, size: i64) -> Vec<Note> fails { sql.Error } {
+        Repository.page(after, size)?
+    }
+
+    fn insert_or_get(reference: str, title: str) -> Note fails { sql.Error } {
+        Repository.insert_or_get(reference, title)?
+    }
+
+    fn events(after: i64) -> Vec<Activity> fails { sql.Error } {
+        Repository.events(after)?
+    }
+}

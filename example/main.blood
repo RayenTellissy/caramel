@@ -1,0 +1,105 @@
+namespace example
+
+@derive(std.Json, Eq, Show)
+pub struct Task {
+    pub id: u64,
+    pub title: str,
+    pub done: bool,
+}
+
+@derive(std.Json)
+pub struct NewTask {
+    /// A nonblank task title, up to 200 UTF-8 bytes after trimming.
+    pub title: str,
+}
+
+@derive(std.Json, Copy)
+pub struct Progress { pub done: bool }
+
+@derive(http.Api, caramel.Models)
+@http.api(prefix: "/v1", summary: "A task list kept in memory.")
+pub service Tasks {
+    @http.get(path: "/tasks", summary: "List tasks, optionally filtered by completion")
+    fn list(done: Option<bool>) -> Vec<Task>
+
+    @http.get(path: "/tasks/{id}", summary: "Get a task")
+    fn get(id: u64) -> Task fails { std.NotFound }
+
+    @http.post(path: "/tasks", status: 201, max_body: 4096, summary: "Create a task")
+    @http.body(input)
+    fn create(input: NewTask) -> http.With<Task> fails { http.Answered }
+
+    @http.patch(path: "/tasks/{id}", max_body: 4096, summary: "Set completion")
+    @http.body(input)
+    fn update(id: u64, input: Progress) -> Task fails { std.NotFound }
+
+    @http.delete(path: "/tasks/{id}", status: 204, summary: "Delete a task")
+    fn remove(id: u64) -> () fails { std.NotFound }
+}
+
+priv struct Store {
+    next_id: u64 = 1,
+    tasks: Map<u64, Task> = Map.new(),
+}
+
+pub layer Memory: Tasks {
+    let store: std.sync.Shared<std.sync.Mutex<Store>> = std.sync.Shared.new_mutex(Store {})
+
+    fn list(done: Option<bool>) -> Vec<Task> {
+        std.sync.Shared.with_mutex(store, { s =>
+            [task.clone() for task in s.tasks.values_view() if done.is_none() || done == .Some(task.done)]
+        })
+    }
+
+    fn get(id: u64) -> Task fails { std.NotFound } {
+        let result = std.sync.Shared.with_mutex(store, { s => s.tasks.lookup(id) })
+        result ?? fail std.NotFound {}
+    }
+
+    fn create(input: NewTask) -> http.With<Task> fails { http.Answered } {
+        let title = input.title.trim()
+        caramel.require(!title.is_empty(), "title", "Enter a title.")?
+        caramel.require(title.len() <= 200, "title", "Title exceeds 200 UTF-8 bytes.")?
+        let created = std.sync.Shared.with_mutex(store, { mut s =>
+            let task = Task { id: s.next_id, title: title.clone(), done: false }
+            s.next_id += 1
+            s.tasks.insert(task.id, task.clone())
+            task
+        })
+        let path = Tasks.Url {}.get(created.id)
+        http.With.created(move created).with_header("Location", path)
+    }
+
+    fn update(id: u64, input: Progress) -> Task fails { std.NotFound } {
+        let result: Option<Task> = std.sync.Shared.with_mutex(store, { mut s =>
+            if s.tasks.lookup(id) is .Some(task) {
+                task.done = input.done
+                s.tasks.insert(id, task.clone())
+                .Some(task)
+            } else {
+                .None
+            }
+        })
+        result ?? fail std.NotFound {}
+    }
+
+    fn remove(id: u64) -> () fails { std.NotFound } {
+        let removed = std.sync.Shared.with_mutex(store, { mut s => s.tasks.shift_remove(id) })
+        if removed.is_none() { fail std.NotFound {} }
+    }
+}
+
+pub fn config() -> caramel.Config {
+    caramel.Config { api: Tasks.contract(), models: Tasks.models() }
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict, std.Malformed, std.Overflow } {
+    provide { std.sys.Host, Memory, Tasks.App, caramel.App(config()) } {
+        if std.os.args() == ["--openapi"] {
+            std.sys.Stdio.write_out(caramel.openapi(config()))?
+            return
+        }
+        let raw = std.sys.Env.var("PORT") ?? "8080"
+        caramel.serve(std.num.parse_u16(raw)?)?
+    }
+}

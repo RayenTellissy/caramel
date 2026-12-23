@@ -1,0 +1,11 @@
+namespace caramelcli
+
+test "template selection excludes unrelated workspace members" {
+    let root = "Workspace {\n    members: [\"caramel\", \"service\", \"example\", \"cli\"]\n    grants: [\n        Grant { via: [\"sql.sqlite\", \"bsqlite\"] }\n    ]\n}\n"
+    let tasks = manifest(root, "example")
+    assert tasks.contains("[\"caramel\", \"example\"]")
+    assert !tasks.contains("sql.sqlite") && !tasks.contains("cli")
+    let notes = manifest(root, "service")
+    assert notes.contains("[\"caramel\", \"service\"]")
+    assert notes.contains("sql.sqlite") && !notes.contains("example")
+}

@@ -1,0 +1,148 @@
+namespace serviceapp
+
+priv const ADMIN: str = "admin-012345678901234567890123456789"
+priv const READER: str = "reader-012345678901234567890123456789"
+
+test "startup refuses absent, ambiguous, or unusable credentials" {
+    assert (try keys("", .None)).is_err()
+    assert (try keys(ADMIN, .Some(ADMIN))).is_err()
+    assert (try keys(ADMIN, .Some("short"))).is_err()
+    assert (try keys("cannot send spaces in a bearer token", .None)).is_err()
+    assert keys(ADMIN, .None)?.len() == 1
+}
+
+priv fn post(body: str) -> http.TestRes needs { http.App } {
+    http.call_req(http.TestReq.post("/v1/notes").bearer(ADMIN).body_json(body))
+}
+
+test "authenticated writes, retries, conflicts, pagination, role checks and secured schemas" {
+    let credentials = keys(ADMIN, .Some(READER))?
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, SqlRepository, Controller, Notes.App,
+              caramel.StaticTokens(move credentials), caramel.Roles(policy()), caramel.Defaults,
+              caramel.Managed(config(), caramel.Operations {}) } {
+        migrate()?
+        migrate()?
+        let body = r#"{"reference":"a","title":"  Monday  "}"#
+        assert http.call_req(http.TestReq.post("/v1/notes").bearer(READER).body_json(body)).status == 403
+        assert post(r#"{"reference":"a","title":"x","extra":3}"#).status == 422
+        assert post(r#"{"reference":"a","title":"  "}"#).status == 422
+        let made = post(body)
+        assert made.status == 201
+        assert made.header("Location") == .Some("/v1/notes/1")
+        assert made.json<Note>()?.title == "Monday"
+        assert post(body).json<Note>()? == made.json<Note>()?
+        assert post(r#"{"reference":"a","title":"conflict"}"#).status == 409
+        let second = post(r#"{"reference":"b","title":"Tuesday"}"#)
+        assert second.json<Note>()?.id == 2
+        let page = http.call_req(http.TestReq.get("/v1/notes?after=1&limit=1").bearer(READER))
+        assert page.json<Vec<Note>>()? == [second.json<Note>()?]
+        assert http.call_req(http.TestReq.get("/v1/notes?limit=101").bearer(READER)).status == 422
+        assert http.call_req(http.TestReq.get("/v1/notes/1").bearer(READER)).json<Note>()? == made.json<Note>()?
+        assert http.call_req(http.TestReq.get("/v1/notes/3").bearer(READER)).status == 404
+        assert http.call_req(http.TestReq.get("/v1/activity").bearer(READER)).status == 403
+        assert http.call_req(http.TestReq.get("/openapi.json").bearer(READER)).status == 403
+        let doc = http.call_req(http.TestReq.get("/openapi.json").bearer(ADMIN)).json<std.json.Value>()?
+        let auth = doc.get("components")?.get("securitySchemes")?.get("bearerAuth")?
+        assert auth.get("scheme")?.as_str() == .Some("bearer")
+        assert doc.get("security")?.len() == 1
+        assert Repository.events(0)?.is_empty()
+        assert publish()? == 2
+        assert publish()? == 0
+        assert Repository.events(0)?.len() == 2
+        let negative = http.call_req(http.TestReq.get("/v1/events").header("Last-Event-ID", "-1").bearer(ADMIN))
+        assert negative.status == 422
+        assert negative.json<caramel.FieldProblem>()?.field == "Last-Event-ID"
+        let replay = http.call_req(http.TestReq.get("/v1/events").header("Last-Event-ID", "1").bearer(ADMIN))
+        assert replay.status == 200
+        assert replay.header("Content-Type") == .Some("text/event-stream; charset=utf-8")
+        assert replay.body_text()?.contains("id: 2")
+        assert !replay.body_text()?.contains("id: 1")
+        assert http.call_req(http.TestReq.get("/v1/events").bearer(READER)).status == 403
+    }
+}
+
+test "an enqueue failure rolls back the note and a failed delivery can be retried" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, SqlRepository } {
+        migrate()?
+        sql.exec_script("DROP TABLE pending")?
+        assert (try Repository.insert_or_get("lost", "X")).is_err()
+        assert Repository.page(0, 10)?.is_empty()
+        sql.exec_script("CREATE TABLE pending (note_id INTEGER PRIMARY KEY)")?
+        let note = Repository.insert_or_get("ok", "Y")?
+        let _ = sql"INSERT INTO activity(note_id, action) VALUES(${note.id}, 'conflict')".exec()?
+        assert (try publish()).is_err()
+        assert sql"SELECT count(*) FROM pending".scalar<i64>()? == 1
+        let _ = sql"DELETE FROM activity".exec()?
+        assert publish()? == 1
+        assert Repository.events(0)?[0].note_id == note.id
+    }
+}
+
+test "delivery is bounded per reactor tick and keeps creation order" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, SqlRepository } {
+        migrate()?
+        for i in 0..35 {
+            let _ = Repository.insert_or_get("n$i", "Title")?
+        }
+        assert publish()? == 32
+        assert publish()? == 3
+        assert publish()? == 0
+        assert Repository.events(32)?.len() == 3
+    }
+}
+
+test "the cache bounds successful lookups, forwards writes and never caches misses" {
+    let options = cache.Config { max_entries: 1, ttl_ns: 60_000_000_000 }
+    provide { std.sys.Clock.Test, sql.sqlite.Memory, SqlRepository, Cached(options) } {
+        migrate()?
+        assert Repository.find(1)?.is_none()
+        let first = Repository.insert_or_get("a", "One")?
+        let second = Repository.insert_or_get("b", "Two")?
+        assert Repository.find(1)? == .Some(first.clone())
+        assert Repository.find(1)? == .Some(first.clone())
+        assert CacheStats.stats().hits == 1
+        assert Repository.find(2)? == .Some(second)
+        assert CacheStats.stats().entries == 1
+        assert Repository.find(1)? == .Some(first.clone())
+        assert CacheStats.stats().misses == 4
+        std.sys.Clock.Test.advance(std.time.nanos(60_000_000_000))
+        assert Repository.find(1)? == .Some(first)
+        assert CacheStats.stats().misses == 5
+    }
+}
+
+priv layer Maintenance: caramel.Hooks {
+    fn ready() -> bool { false }
+    fn before(ctx: caramel.Context, _req: http.Request) fails { http.Answered } {
+        if ctx.user is .Some(user) && user.role == "reader" { fail problem(503) }
+    }
+    fn after(_ctx: caramel.Context, mut _response: http.Response) {}
+    fn observe(_event: caramel.Event) {}
+}
+
+test "readiness can fail independently of liveness and hooks can stop dispatch" {
+    let credentials = keys(ADMIN, .Some(READER))?
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, SqlRepository, Controller, Notes.App,
+              caramel.StaticTokens(move credentials), caramel.Roles(policy()), Maintenance,
+              caramel.Managed(config(), caramel.Operations {}) } {
+        migrate()?
+        assert http.call_req(http.TestReq.get("/readyz")).status == 503
+        assert http.call_req(http.TestReq.get("/livez")).status == 200
+        assert http.call_req(http.TestReq.get("/v1/notes").bearer(READER)).status == 503
+        assert http.call_req(http.TestReq.get("/v1/notes").bearer(ADMIN)).status == 200
+        assert caramel.Stats.snapshot().server_errors == 2
+    }
+}
+
+test "the managed limiter refills on the monotonic clock independently of wall time" {
+    let opts = caramel.Operations { requests_per_second: 2, burst: 1 }
+    provide { std.sys.Clock.Test, sql.sqlite.Memory, SqlRepository, Controller, Notes.App,
+              caramel.Public, caramel.Defaults, caramel.Managed(config(), opts) } {
+        migrate()?
+        assert http.call_req(http.TestReq.get("/v1/notes")).status == 200
+        std.sys.Clock.Test.advance(std.time.nanos(499_999_999))
+        assert http.call_req(http.TestReq.get("/v1/notes")).status == 429
+        std.sys.Clock.Test.advance(std.time.nanos(1))
+        assert http.call_req(http.TestReq.get("/v1/notes")).status == 200
+    }
+}

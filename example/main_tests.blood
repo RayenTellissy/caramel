@@ -1,0 +1,93 @@
+namespace example
+
+test "typed client follows a task through its lifecycle" {
+    provide { Memory, Tasks.App, caramel.App(config()), http.Call.Loopback } {
+        let client = Tasks.Client { base: "http://local" }
+        let made = client.create(NewTask { title: "Test Caramel" })?
+        assert made.status == 201
+        assert made.header("Location") == .Some("/v1/tasks/1")
+        assert client.get(1)? == made.body
+        assert client.list(.None)?.len() == 1
+        assert client.update(1, Progress { done: true })?.done
+        assert client.list(.Some(false))?.is_empty()
+        client.remove(1)?
+        assert client.list(.None)?.is_empty()
+    }
+}
+
+test "model inspection only includes the three payloads" {
+    assert Tasks.models().len() == 3
+}
+
+test "wrong media, invalid JSON and domain errors do not mutate the store" {
+    provide { Memory, Tasks.App, caramel.App(config()) } {
+        let path = "/v1/tasks"
+        let plain = http.call_req(http.TestReq.post(path).body_text(r#"{"title":"bad"}"#))
+        assert plain.status == 415
+        let bad = http.call_req(http.TestReq.post(path).body_json(r#"{"title":2}"#))
+        assert bad.status == 422
+        let blank = http.call_req(http.TestReq.post(path).json(NewTask { title: "  " }))
+        assert blank.status == 422
+        let issue = blank.json<caramel.FieldProblem>()?
+        assert issue.field == "title"
+        assert issue.problem.detail == "Enter a title."
+        assert http.call_req(http.TestReq.get(path)).body_text()? == "[]"
+    }
+}
+
+test "the live OpenAPI document describes both directions of the JSON API" {
+    provide { Memory, Tasks.App, caramel.App(config()) } {
+        let response = http.call_req(http.TestReq.get("/openapi.json"))
+        assert response.status == 200
+        let doc = response.json<std.json.Value>()?
+        let tasks = doc.get("paths")?.get("/v1/tasks")?
+        let post = tasks.get("post")?
+        let input = post.get("requestBody")?.get("content")?.get("application/json")?.get("schema")?
+        assert input.get(r#"$ref"#)?.as_str() == .Some("#/components/schemas/NewTask")
+        let output = post.get("responses")?.get("201")?.get("content")?.get("application/json")?.get("schema")?
+        assert output.get(r#"$ref"#)?.as_str() == .Some("#/components/schemas/Task")
+        let task = doc.get("components")?.get("schemas")?.get("Task")?
+        assert task.get("properties")?.get("done")?.get("type")?.as_str() == .Some("boolean")
+    }
+}
+
+test "Blood rejects oversized bodies before the application" {
+    provide { Memory, Tasks.App, caramel.App(config()) } {
+        let title = ""
+        for _ in 0..4100u64 { title.push("x") }
+        let response = http.call_req(http.TestReq.post("/v1/tasks").json(NewTask { title }))
+        assert response.status == 413
+        assert response.body_text()?.contains("Content Too Large")
+    }
+}
+
+test "missing tasks and wrong methods have problem bodies and preserve Allow" {
+    provide { Memory, Tasks.App, caramel.App(config()) } {
+        let missing = http.call_req(http.TestReq.get("/v1/tasks/99"))
+        assert missing.status == 404
+        assert missing.json<http.ProblemDetails>()?.status == .Some(404)
+        let wrong = http.call_req(http.TestReq.put("/v1/tasks"))
+        assert wrong.status == 405
+        assert wrong.has_header("Allow")
+        assert wrong.json<http.ProblemDetails>()?.status == .Some(405)
+        let invalid = http.call_req(http.TestReq.get("/v1/tasks?done=invalid"))
+        assert invalid.status == 400
+        assert invalid.json<http.ProblemDetails>()?.status == .Some(400)
+    }
+}
+
+test "the task API trims titles, rejects long titles and does not reuse deleted IDs" {
+    provide { Memory, Tasks.App, caramel.App(config()), http.Call.Loopback } {
+        let client = Tasks.Client { base: "http://local" }
+        let first = client.create(NewTask { title: "  Feed the cat  " })?
+        assert first.body.title == "Feed the cat"
+        client.remove(first.body.id)?
+        let long = ""
+        for _ in 0..101u64 { long.push("é") }
+        let rejected = http.call_req(http.TestReq.post("/v1/tasks").json(NewTask { title: long }))
+        assert rejected.status == 422
+        let second = client.create(NewTask { title: "Fill the water bowl" })?
+        assert second.body.id == 2
+        assert http.call_req(http.TestReq.get("/v1/tasks/1")).status == 404
+    }
+}
