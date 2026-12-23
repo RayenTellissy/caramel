@@ -83,7 +83,7 @@ pub layer Controller: Notes needs { Repository } {
     fn replay(last: Option<i64>) -> http.Response fails { http.Answered } {
         let start = cursor(last, "Last-Event-ID")?
         let batch = Repository.events(start) ?? fail problem(503)
-        let bytes = std.bytes.Bytes.new()
+        let bytes = std.bytes.Bytes.with_capacity(batch.len() * 64u64)
         for event in batch {
             http.sse_event(mut bytes, event.action, "${event.note_id}", std.json.encode(event))
         }

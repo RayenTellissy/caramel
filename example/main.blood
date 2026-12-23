@@ -72,10 +72,13 @@ pub layer Memory: Tasks {
 
     fn update(id: u64, input: Progress) -> Task fails { std.NotFound } {
         let result: Option<Task> = std.sync.Shared.with_mutex(store, { mut s =>
-            if s.tasks.lookup(id) is .Some(task) {
-                task.done = input.done
-                s.tasks.insert(id, task.clone())
-                .Some(task)
+            if s.tasks.index_of_opt(id) is .Some(idx) {
+                let updated: Option<Task> = .None
+                s.tasks.with_value_mut(idx, { mut task =>
+                    task.done = input.done
+                    updated = .Some(task.clone())
+                })
+                updated
             } else {
                 .None
             }

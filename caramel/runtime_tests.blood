@@ -78,3 +78,42 @@ test "CORS preflights respect the same limit as real requests" {
         assert Stats.snapshot().throttled == 1
     }
 }
+
+priv layer CustomHeaderHooks: Hooks {
+    fn ready() -> bool { true }
+    fn before(_ctx: Context, _req: http.Request) fails { http.Answered } {}
+    fn after(_ctx: Context, mut response: http.Response) {
+        let current = std.mem.replace(mut response, http.Response.empty(200))
+        response = current.with_header("X-Custom", "yes").with_header("Cache-Control", "public")
+    }
+    fn observe(_event: Event) {}
+}
+
+test "managed security headers overwrite conflicting handler headers and preserve custom headers" {
+    let cfg = Config { api: Catalog.contract(), docs: false }
+    provide { std.sys.Clock.Live, CatalogFixture, Catalog.App, Public, CustomHeaderHooks, Managed(move cfg, Operations {}) } {
+        let res = http.call_req(http.TestReq.get("/items"))
+        assert res.status == 200
+        assert res.header("X-Custom") == .Some("yes")
+        assert res.header("Cache-Control") == .Some("no-store")
+        assert res.header("X-Content-Type-Options") == .Some("nosniff")
+        assert res.header("Referrer-Policy") == .Some("no-referrer")
+        assert res.header("X-Request-ID") == .Some("1")
+    }
+}
+
+test "overlapping role grants on the same route merge methods without over-granting" {
+    let rules: Vec<Rule> = [
+        Rule.read("/items", ["reader"]),
+        Rule { method: .Post, pattern: "/items", roles: ["reader"] },
+        Rule.read("/items", ["editor"]),
+    ]
+    let cfg = Config { api: Catalog.contract(), docs: false }
+    provide { std.sys.Clock.Live, CatalogFixture, Catalog.App, StaticTokens(credentials()), Roles(move rules), Defaults, Managed(move cfg, Operations {}) } {
+        assert http.call_req(http.TestReq.get("/items").bearer("read-fixture")).status == 200
+        assert http.call_req(http.TestReq.head("/items").bearer("read-fixture")).status == 200
+        assert http.call_req(http.TestReq.post("/items").bearer("read-fixture").body_json(r#"{"items":[]}"#)).status == 200
+        assert http.call_req(http.TestReq.get("/items").bearer("write-fixture")).status == 200
+        assert http.call_req(http.TestReq.post("/items").bearer("write-fixture").body_json(r#"{"items":[]}"#)).status == 403
+    }
+}

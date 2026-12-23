@@ -44,7 +44,7 @@ priv layer Telemetry: caramel.Hooks needs { sql.Db, std.sys.Stdio } {
     }
     fn before(_ctx: caramel.Context, _req: http.Request) fails { http.Answered } {}
     fn after(_ctx: caramel.Context, mut response: http.Response) {
-        let current = std.mem.replace(mut response, http.Response.ok(""))
+        let current = std.mem.replace(mut response, http.Response.empty(200))
         response = current.with_header("X-API-Version", "1")
     }
     fn observe(event: caramel.Event) { std.sys.Stdio.eprintln(std.json.encode(event)) }

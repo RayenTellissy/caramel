@@ -55,65 +55,173 @@ pub service Stats {
     fn snapshot() -> Snapshot
 }
 
+priv const MANAGED_STATIC_HEADERS: str = "\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n"
+
 priv struct Runtime {
-    bucket: ratelimit.Limiter,
-    next_id: u64 = 1,
-    counts: Snapshot = Snapshot {},
+    bucket: ratelimit.AtomicLimiter,
+    next_id: std.sync.Atomic<u64>,
+    requests: std.sync.Atomic<u64>,
+    client_errors: std.sync.Atomic<u64>,
+    server_errors: std.sync.Atomic<u64>,
+    throttled: std.sync.Atomic<u64>,
+    duration_ns: std.sync.Atomic<u64>,
 }
 
-priv fn start(options: Operations) -> std.sync.Shared<std.sync.Mutex<Runtime>> {
-    let bucket = ratelimit.Limiter.new(ratelimit.Config.per_second(options.requests_per_second, options.burst))
-    std.sync.Shared.new_mutex(Runtime { bucket })
+priv fn start(options: Operations) -> Runtime {
+    let bucket = ratelimit.AtomicLimiter.new(ratelimit.Config.per_second(options.requests_per_second, options.burst))
+    Runtime {
+        bucket,
+        next_id: std.sync.Atomic.new(1u64),
+        requests: std.sync.Atomic.new(0u64),
+        client_errors: std.sync.Atomic.new(0u64),
+        server_errors: std.sync.Atomic.new(0u64),
+        throttled: std.sync.Atomic.new(0u64),
+        duration_ns: std.sync.Atomic.new(0u64),
+    }
 }
 
-priv fn record(mut stats: Snapshot, status: u16, elapsed: u64) {
-    stats.requests = stats.requests.wrapping_add(1)
-    if status >= 500 { stats.server_errors = stats.server_errors.wrapping_add(1) }
-    else if status >= 400 { stats.client_errors = stats.client_errors.wrapping_add(1) }
-    if status == 429 { stats.throttled = stats.throttled.wrapping_add(1) }
-    stats.duration_ns = stats.duration_ns.wrapping_add(elapsed)
+priv fn snapshot_of(state: Runtime) -> Snapshot {
+    Snapshot {
+        requests: state.requests.load(.Relaxed),
+        client_errors: state.client_errors.load(.Relaxed),
+        server_errors: state.server_errors.load(.Relaxed),
+        throttled: state.throttled.load(.Relaxed),
+        duration_ns: state.duration_ns.load(.Relaxed),
+    }
 }
 
+@cold
+priv fn record_error(state: Runtime, status: u16) {
+    if status >= 500u16 {
+        let _ = state.server_errors.fetch_add(1u64, .Relaxed)
+    } else {
+        let _ = state.client_errors.fetch_add(1u64, .Relaxed)
+        if status == 429u16 {
+            let _ = state.throttled.fetch_add(1u64, .Relaxed)
+        }
+    }
+}
+
+@inline
+priv fn record_atomic(state: Runtime, status: u16, elapsed: u64) {
+    let _ = state.requests.fetch_add(1u64, .Relaxed)
+    if status >= 400u16 { record_error(state, status) }
+    let _ = state.duration_ns.fetch_add(elapsed, .Relaxed)
+}
+
+@cold
 priv fn metrics(stats: Snapshot) -> http.Response {
-    let body = "caramel_requests_total ${stats.requests}\n"
-    body.push("caramel_client_errors_total ${stats.client_errors}\n")
-    body.push("caramel_server_errors_total ${stats.server_errors}\n")
-    body.push("caramel_throttled_total ${stats.throttled}\n")
-    body.push("caramel_request_duration_nanoseconds_total ${stats.duration_ns}\n")
-    http.Response.ok(move body).with_content_type("text/plain; version=0.0.4; charset=utf-8")
+    let b = std.text.Builder.with_capacity(192u64)
+    b.push_str("caramel_requests_total ")
+    b.push_u64(stats.requests)
+    b.push_str("\ncaramel_client_errors_total ")
+    b.push_u64(stats.client_errors)
+    b.push_str("\ncaramel_server_errors_total ")
+    b.push_u64(stats.server_errors)
+    b.push_str("\ncaramel_throttled_total ")
+    b.push_u64(stats.throttled)
+    b.push_str("\ncaramel_request_duration_nanoseconds_total ")
+    b.push_u64(stats.duration_ns)
+    b.push_byte('\n')
+    http.Response.ok(b.finish()).with_content_type("text/plain; version=0.0.4; charset=utf-8")
 }
 
-priv fn guarded(plan: Plan, mut ctx: Context, mut req: http.Request, counts: Snapshot) -> http.Response
-    needs { Guard, Hooks, http.App } fails { http.Answered } {
-    ctx.user = .Some(Guard.authorize(req)?)
-    Hooks.before(ctx, req)?
-    let response = if req.route_id == METRICS_ROUTE_ID { metrics(counts) } else { dispatch(mut req, plan) }
-    if response.status < 400 { Hooks.after(ctx, mut response) }
+@cold
+priv fn throttled_response(permit: ratelimit.Decision) -> http.Response {
+    let delay = permit.retry_after_ns() ?? 1_000_000_000u64
+    let seconds = 1u64 + (std.num.max(delay, 1u64) - 1u64) / 1_000_000_000u64
+    http.Response.status_problem(429).with_header("Retry-After", "$seconds")
+}
+
+@cold
+priv fn probe_response(route_id: u32) -> http.Response needs { Hooks } {
+    if route_id == LIVE_ROUTE_ID {
+        return http.Response.ok(r#"{"live":true}"#).with_content_type("application/json")
+    }
+    if !Hooks.ready() { return http.Response.status_problem(503) }
+    http.Response.ok(r#"{"ready":true}"#).with_content_type("application/json")
+}
+
+priv fn has_managed_header(headers: str) -> bool {
+    let raw: [u8] = headers
+    let len = raw.len()
+    let at: u64 = 0u64
+    while at < len {
+        let eol = http.line_end_of(raw, at, len)
+        let colon = std.bytes.find_byte(raw, at, eol, ':')
+        if colon > at && colon < eol {
+            let n = colon - at
+            if n == 12u64 && std.bytes.eq_ignore_ascii_case(raw, at, colon, "x-request-id") { return true }
+            if n == 13u64 && std.bytes.eq_ignore_ascii_case(raw, at, colon, "cache-control") { return true }
+            if n == 15u64 && std.bytes.eq_ignore_ascii_case(raw, at, colon, "referrer-policy") { return true }
+            if n == 22u64 && std.bytes.eq_ignore_ascii_case(raw, at, colon, "x-content-type-options") { return true }
+        }
+        if eol >= len { break }
+        at = eol + 2u64
+    }
+    false
+}
+
+@cold
+priv fn apply_managed_headers_replace(move response: http.Response, id: u64) -> http.Response {
+    response.with_header("X-Request-ID", "$id")
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Cache-Control", "no-store")
+        .with_header("Referrer-Policy", "no-referrer")
+}
+
+@inline
+priv fn apply_managed_headers(move response: http.Response, id: u64) -> http.Response {
+    if response.headers.is_empty() {
+        let b = std.text.Builder.with_capacity(128u64)
+        b.push_str("X-Request-ID: ")
+        b.push_u64(id)
+        b.push_str(MANAGED_STATIC_HEADERS)
+        response.headers = b.finish()
+        return response
+    }
+    if has_managed_header(response.headers) {
+        return apply_managed_headers_replace(move response, id)
+    }
+    let existing = std.mem.replace(mut response.headers, "")
+    let b = std.text.Builder.with_capacity(existing.len() + 128u64)
+    b.push_str(existing)
+    b.push_str("X-Request-ID: ")
+    b.push_u64(id)
+    b.push_str(MANAGED_STATIC_HEADERS)
+    response.headers = b.finish()
     response
 }
 
-priv fn handle_request(plan: Plan, mut ctx: Context, mut req: http.Request, counts: Snapshot, permit: ratelimit.Decision)
+@inline
+priv fn guarded(plan: Plan, mut ctx: Context, mut req: http.Request, state: Runtime) -> http.Response
+    needs { Guard, Hooks, http.App } fails { http.Answered } {
+    ctx.user = .Some(Guard.authorize(req)?)
+    Hooks.before(ctx, req)?
+    let response = if req.route_id == METRICS_ROUTE_ID {
+        metrics(snapshot_of(state))
+    } else {
+        dispatch(mut req, plan)
+    }
+    if response.status < 400u16 { Hooks.after(ctx, mut response) }
+    response
+}
+
+@inline
+priv fn handle_request(plan: Plan, mut ctx: Context, mut req: http.Request, state: Runtime, permit: ratelimit.Decision, probe: bool)
     -> http.Response needs { Guard, Hooks, http.App } {
-    if req.route_id == LIVE_ROUTE_ID {
-        return http.Response.ok(r#"{"live":true}"#).with_content_type("application/json")
+    if probe { return probe_response(req.route_id) }
+    if !permit.is_allowed() { return throttled_response(permit) }
+    if req.match_status != 200u16 || req.route_id == http.NO_ROUTE {
+        if http.unmatched_response(req) is .Some(miss) { return miss }
     }
-    if req.route_id == READY_ROUTE_ID {
-        if !Hooks.ready() { return http.Response.status_problem(503) }
-        return http.Response.ok(r#"{"ready":true}"#).with_content_type("application/json")
-    }
-    if !permit.is_allowed() {
-        let delay = permit.retry_after_ns() ?? 1_000_000_000
-        let seconds = 1 + (std.num.max(delay, 1) - 1) / 1_000_000_000
-        return http.Response.status_problem(429).with_header("Retry-After", "$seconds")
-    }
-    if http.unmatched_response(req) is .Some(miss) { return miss }
-    try { guarded(plan, mut ctx, mut req, counts)? } catch { http.Answered { answer } => answer }
+    try { guarded(plan, mut ctx, mut req, state)? } catch { http.Answered { answer } => answer }
 }
 
 /// The full Caramel HTTP lifecycle. Provide this directly over a generated App.
 pub layer Managed(move config: Config, options: Operations): http.App, Stats needs { http.App, Guard, Hooks, std.sys.Clock } {
     let plan: Plan = prepare(config)
-    let state: std.sync.Shared<std.sync.Mutex<Runtime>> = start(options)
+    let state: Runtime = start(options)
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         register(mut b, config)?
@@ -123,31 +231,30 @@ pub layer Managed(move config: Config, options: Operations): http.App, Stats nee
     }
 
     fn snapshot() -> Snapshot {
-        std.sync.Shared.with_mutex(state, { s => s.counts })
+        snapshot_of(state)
     }
 
     fn handle(mut req: http.Request) -> http.Response {
         let begin = std.sys.Clock.now()
-        let probe = req.route_id == LIVE_ROUTE_ID || req.route_id == READY_ROUTE_ID
-        let (id, counts, permit) = std.sync.Shared.with_mutex(state, { mut s =>
-            let n = s.next_id
-            s.next_id = n.wrapping_add(1)
-            let allowed = if probe { ratelimit.Decision.Allowed } else { s.bucket.check(begin) }
-            (n, s.counts, allowed)
-        })
+        let rid = req.route_id
+        let probe = rid == LIVE_ROUTE_ID || rid == READY_ROUTE_ID
+        let id = state.next_id.fetch_add(1u64, .Relaxed)
+        let permit = if probe { ratelimit.Decision.Allowed } else { state.bucket.check(begin) }
         let ctx = Context { request_id: id, method: http.method_name(req.method()), pattern: req.pattern.clone() }
-        let preflight = if permit.is_allowed() && config.cors is .Some(cors) && req.header("Access-Control-Request-Method").is_some() {
-            req.cors_preflight(cors)
-        } else { Option<http.Response>.None }
-        let response = normalize(preflight ?? handle_request(plan, mut ctx, mut req, counts, permit))
-        if config.cors is .Some(cors) { req.apply_cors(mut response, cors) }
+        let response = if config.cors is .Some(cors) {
+            let preflight = if permit.is_allowed() && req.header("Access-Control-Request-Method").is_some() {
+                req.cors_preflight(cors)
+            } else { Option<http.Response>.None }
+            let resp = normalize(preflight ?? handle_request(plan, mut ctx, mut req, state, permit, probe))
+            req.apply_cors(mut resp, cors)
+            resp
+        } else {
+            normalize(handle_request(plan, mut ctx, mut req, state, permit, probe))
+        }
         let end = std.sys.Clock.now()
-        let elapsed = std.num.max(begin, end) - begin
-        std.sync.Shared.with_mutex(state, { mut s => record(mut s.counts, response.status, elapsed) })
+        let elapsed = if end >= begin { end - begin } else { 0u64 }
+        record_atomic(state, response.status, elapsed)
         Hooks.observe(Event { context: ctx, status: response.status, duration_ns: elapsed })
-        response.with_header("X-Request-ID", "$id")
-            .with_header("X-Content-Type-Options", "nosniff")
-            .with_header("Cache-Control", "no-store")
-            .with_header("Referrer-Policy", "no-referrer")
+        apply_managed_headers(move response, id)
     }
 }

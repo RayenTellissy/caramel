@@ -15,21 +15,59 @@ priv const DOCS_PATH: str = "/openapi.json"
 /// Reserved only when docs are enabled. An inner app may use sparse IDs.
 pub const DOCS_ROUTE_ID: u32 = http.NO_ROUTE - 1
 
+@inline
+priv fn method_bit(m: http.Method) -> u16 {
+    match m {
+        .Get => 1u16
+        .Head => 2u16
+        .Post => 4u16
+        .Put => 8u16
+        .Patch => 16u16
+        .Delete => 32u16
+        .Options => 64u16
+        .Query => 128u16
+        .Connect => 256u16
+        .Trace => 512u16
+    }
+}
+
 priv struct Plan {
+    has_docs: bool,
     document: str,
-    json_routes: Map<str, Vec<http.Method>>,
+    json_method_mask: u16,
+    single_json_path: str,
+    single_json_methods: u16,
+    multi_json_routes: Map<str, u16>,
 }
 
 priv fn prepare(config: Config) -> Plan {
-    let routes: Map<str, Vec<http.Method>> = Map.new()
+    let routes: Map<str, u16> = Map.new()
+    let mask: u16 = 0u16
     for ep in config.api.endpoints {
         if ep.params.any({ p => p.location is .Body }) {
-            routes.push_entry(ep.path.clone(), ep.method)
+            let bit = method_bit(ep.method)
+            mask |= bit
+            let prev = routes.lookup_str(ep.path) ?? 0u16
+            routes.insert(ep.path.clone(), prev | bit)
         }
     }
+    let single_path = ""
+    let single_methods: u16 = 0u16
+    if routes.len() == 1u64 {
+        routes.for_each { path, methods =>
+            single_path = path.clone()
+            single_methods = methods
+        }
+        routes.clear()
+    }
+    let doc = if config.docs { openapi(config) } else { "" }
     Plan {
-        document: if config.docs { openapi(config) } else { "" },
-        json_routes: routes,
+        has_docs: !doc.is_empty(),
+        document: move doc,
+        json_method_mask: mask,
+        single_json_path: move single_path,
+        single_json_methods: single_methods,
+        multi_json_routes: move routes,
     }
 }
 
@@ -49,35 +87,94 @@ pub layer App(move config: Config): http.App needs { http.App } {
     fn handle(mut req: http.Request) -> http.Response {
         if config.cors is .Some(cors) {
             if req.cors_preflight(cors) is .Some(preflight) { return preflight }
+            let response = normalize(dispatch(mut req, plan))
+            req.apply_cors(mut response, cors)
+            return response
         }
-        let response = normalize(dispatch(mut req, plan))
-        if config.cors is .Some(cors) { req.apply_cors(mut response, cors) }
-        response
+        normalize(dispatch(mut req, plan))
     }
 }
 
-priv fn media_type(value: str) -> str {
-    let end = value.find(";") ?? value.len()
-    std.text.lower(value[..end].trim())
+@inline
+priv fn is_ascii_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\r' || b == '\n'
 }
 
+priv fn is_media_type_bytes(raw: [u8], off: u64, end: u64, expected: str) -> bool {
+    let semi = std.bytes.find_byte(raw, off, end, ';')
+    let lo = off
+    let hi = semi
+    while lo < hi && is_ascii_ws(raw[lo]) { lo += 1u64 }
+    while hi > lo && is_ascii_ws(raw[hi - 1u64]) { hi -= 1u64 }
+    hi - lo == expected.len() && std.bytes.eq_ignore_ascii_case(raw, lo, hi, expected)
+}
+
+priv fn is_media_type(value: str, expected: str) -> bool {
+    let raw: [u8] = value
+    is_media_type_bytes(raw, 0u64, raw.len(), expected)
+}
+
+@inline
+priv fn needs_json_body(plan: Plan, method: http.Method, pattern: str) -> bool {
+    let bit = method_bit(method)
+    if (plan.json_method_mask & bit) == 0u16 { return false }
+    if !plan.single_json_path.is_empty() {
+        return (plan.single_json_methods & bit) != 0u16 && pattern == plan.single_json_path
+    }
+    match plan.multi_json_routes.get_view_str(pattern) {
+        .Some(methods) => (methods & bit) != 0u16,
+        .None => false,
+    }
+}
+
+/// Single-pass, zero-allocation Content-Type check: verifies exactly one Content-Type header
+/// whose media type (before `;` parameters) is `application/json` (ASCII case-insensitive) and
+/// whose full value is valid UTF-8.
+priv fn is_single_json_content_type(req: http.Request) -> bool {
+    let raw = req.rx.view_of()
+    let lines = req.head.headers
+    let span = http.header_in(raw, lines, "Content-Type") ?? return false
+    let off = span.off.to_u64()
+    let val_end = off + span.len.to_u64()
+    let semi = std.bytes.find_byte(raw, off, val_end, ';')
+    let lo = off
+    let hi = semi
+    while lo < hi && is_ascii_ws(raw[lo]) { lo += 1u64 }
+    while hi > lo && is_ascii_ws(raw[hi - 1u64]) { hi -= 1u64 }
+    if hi - lo != 16u64 || !std.bytes.eq_ignore_ascii_case(raw, lo, hi, "application/json") {
+        return false
+    }
+    if semi < val_end && !std.bytes.is_valid_utf8_range(raw, semi, val_end) {
+        return false
+    }
+    let lines_end = lines.off.to_u64() + lines.len.to_u64()
+    let newline = std.bytes.find_byte(raw, val_end, lines_end, '\n')
+    if newline < lines_end {
+        let rest = std.bytes.Span { off: (newline + 1u64).to_u32(), len: (lines_end - newline - 1u64).to_u32() }
+        if (try http.header_in(raw, rest, "Content-Type")).is_ok() { return false }
+    }
+    true
+}
+
+@cold
+priv fn unsupported_media_type() -> http.Response {
+    http.problem(415, "Expected Content-Type application/json")
+}
+
+@inline
 priv fn dispatch(mut req: http.Request, plan: Plan) -> http.Response needs { http.App } {
-    if !plan.document.is_empty() && req.route_id == DOCS_ROUTE_ID {
+    if plan.has_docs && req.route_id == DOCS_ROUTE_ID {
         return http.Response.ok(plan.document.clone()).with_content_type("application/json")
     }
-
-    if plan.json_routes.get_view(req.pattern) is .Some(methods) {
-        if methods.contains(req.method()) && (repeated(req, "Content-Type") || media_type(req.header("Content-Type") ?? "") != "application/json") {
-            return http.problem(415, "Expected Content-Type application/json")
-        }
+    if needs_json_body(plan, req.method(), req.pattern) && !is_single_json_content_type(req) {
+        return unsupported_media_type()
     }
-
     http.App.handle(mut req)
 }
 
-priv fn normalize(move response: http.Response) -> http.Response {
-    if response.status < 400 { return response }
-    if response.status < 500 && media_type(response.content_type) == http.PROBLEM_MEDIA_TYPE {
+@cold
+priv fn normalize_error(move response: http.Response) -> http.Response {
+    if response.status < 500u16 && is_media_type(response.content_type, http.PROBLEM_MEDIA_TYPE) {
         return response
     }
     // Preserve protocol headers such as Allow and Retry-After, never a private error body.
@@ -86,14 +183,24 @@ priv fn normalize(move response: http.Response) -> http.Response {
     safe
 }
 
+@inline
+priv fn normalize(move response: http.Response) -> http.Response {
+    if response.status < 400u16 { return response }
+    normalize_error(move response)
+}
+
+@cold
+priv fn require_fail(field: str, message: str) fails { http.Answered } {
+    let problem = http.ProblemDetails.from_status(422)
+    problem.detail = message.clone()
+    let failure = FieldProblem { problem, field: field.clone() }
+    fail http.Answered { answer: http.Response.problem_json(422, failure) }
+}
+
 /// Stop a typed handler with a field-specific 422 response.
+@inline
 pub fn require(ok: bool, field: str, message: str) fails { http.Answered } {
-    if !ok {
-        let problem = http.ProblemDetails.from_status(422)
-        problem.detail = message.clone()
-        let failure = FieldProblem { problem, field: field.clone() }
-        fail http.Answered { answer: http.Response.problem_json(422, failure) }
-    }
+    if !ok { require_fail(field, message)? }
 }
 
 @derive(std.Json)
@@ -113,12 +220,5 @@ pub fn serve(port: u16 = 8080, options: http.ServeOptions = http.ServeOptions {}
 pub fn serve_with_tick(port: u16, options: http.ServeOptions, tick: |u64| -> http.TickAction)
     needs { http.App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio }
     fails { std.sys.IoError, http.RouteConflict } {
-    let listener = http.listen_on(options.addr, port)?
-    defer { std.sys.Net.close(move listener) ?? () }
-    let signals = std.sys.Signals.open([.Int, .Term])?
-    defer signals.close() ?? ()
-    let actual = std.sys.Net.local_port(listener)?
-    let host = std.sys.Ipv4Addr.from_bits(options.addr)
-    std.sys.Stdio.eprintln("Listening on http://$host:$actual")
-    http.serve_on_signals(listener, signals, options, tick)?
+    serve_fast(port, options, tick)?
 }

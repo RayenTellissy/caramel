@@ -70,6 +70,13 @@ test "JSON media policy only applies to the matching method and accepts paramete
             .header("Content-Type", "Application/JSON; charset=UTF-8").body_text(body))
         assert sent.status == 200
         assert sent.json<Batch>()?.items[0].label == "hello"
+        let spaced = http.call_req(http.TestReq.post("/items")
+            .header("Content-Type", "  application/json \t ; charset=utf-8").body_text(body))
+        assert spaced.status == 200
+        let dup_json = http.call_req(http.TestReq.post("/items")
+            .header("Content-Type", "application/json")
+            .header("Content-Type", "application/json").body_text(body))
+        assert dup_json.status == 415
     }
 }
 

@@ -55,34 +55,88 @@ pub fn Rule.read(pattern: str, move roles: Vec<str>) -> Rule {
     Rule { method: .Get, pattern: pattern.clone(), roles, allow_head: true }
 }
 
-/// HTTP already parsed the head. Refuse ambiguous repeated singleton fields.
-priv fn repeated(req: http.Request, name: str) -> bool {
+/// Single-pass Authorization: Bearer extractor that refuses repeated Authorization headers.
+priv fn single_bearer(req: http.Request) -> Option<str> {
     let raw = req.rx.view_of()
     let lines = req.head.headers
-    let span = http.header_in(raw, lines, name) ?? return false
-    let end = lines.off.to_u64() + lines.len.to_u64()
-    let newline = std.bytes.find_byte(raw, span.off.to_u64() + span.len.to_u64(), end, '\n')
-    if newline >= end { return false }
-    let rest = std.bytes.Span { off: (newline + 1).to_u32(), len: (end - newline - 1).to_u32() }
-    (try http.header_in(raw, rest, name)).is_ok()
+    let span = http.header_in(raw, lines, "Authorization") ?? return .None
+    let off = span.off.to_u64()
+    let end = off + span.len.to_u64()
+    let lines_end = lines.off.to_u64() + lines.len.to_u64()
+    let newline = std.bytes.find_byte(raw, end, lines_end, '\n')
+    if newline < lines_end {
+        let rest = std.bytes.Span { off: (newline + 1u64).to_u32(), len: (lines_end - newline - 1u64).to_u32() }
+        if (try http.header_in(raw, rest, "Authorization")).is_ok() { return .None }
+    }
+    if end - off < 7u64 { return .None }
+    if !std.bytes.eq_ignore_ascii_case(raw, off, off + 6u64, "bearer") || raw[off + 6u64] != ' ' {
+        return .None
+    }
+    let start = off + 7u64
+    while start < end && raw[start] == ' ' { start += 1u64 }
+    if start >= end { return .None }
+    for i in start..end {
+        let b = raw[i]
+        if b <= ' ' || b >= 127u8 { return .None }
+    }
+    try { .Some(std.bytes.to_str(raw[start..end])?) } catch { std.Malformed { .. } => .None }
 }
 
+priv struct RoleGrant {
+    role: str,
+    methods: u16,
+}
+
+priv fn index_rules(rules: Vec<Rule>) -> Map<str, Vec<RoleGrant>> {
+    let table: Map<str, Vec<RoleGrant>> = Map.with_capacity(rules.len())
+    for rule in rules {
+        let mask = method_bit(rule.method)
+            | (if rule.allow_head && rule.method is .Get { method_bit(.Head) } else { 0u16 })
+        let idx = table.ensure_str(rule.pattern, Vec.new())
+        table.with_value_mut(idx, { mut grants =>
+            for role in rule.roles {
+                let merged = for i in 0..grants.len() {
+                    if grants[i].role == role {
+                        grants[i].methods |= mask
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if !merged {
+                    grants.push(RoleGrant { role: role.clone(), methods: mask })
+                }
+            }
+        })
+    }
+    table
+}
+
+@cold
 priv fn challenge() -> http.Answered {
     http.Answered { answer: http.Response.status_problem(401).with_header("WWW-Authenticate", "Bearer") }
 }
 
+@cold
+priv fn forbidden() -> http.Answered {
+    http.Answered { answer: http.Response.status_problem(403) }
+}
+
 /// Match the router's canonical path template and method. Missing grants deny.
 pub layer Roles(move rules: Vec<Rule>): Guard needs { Identity } {
+    let policy: Map<str, Vec<RoleGrant>> = index_rules(rules)
+
     fn authorize(req: http.Request) -> Principal fails { http.Answered } {
-        if repeated(req, "Authorization") { fail challenge() }
-        let token = req.bearer() ?? fail challenge()
+        let token = single_bearer(req) ?? fail challenge()
         let identity = Identity.verify(token) ?? fail challenge()
-        for rule in rules {
-            let matches = rule.method == req.method() || (rule.allow_head && rule.method is .Get && req.method() is .Head)
-            if matches && rule.pattern == req.pattern && rule.roles.contains(identity.role) {
-                return identity
+        let bit = method_bit(req.method())
+        if policy.get_view_str(req.pattern) is .Some(grants) {
+            for grant in grants.view_of() {
+                if (grant.methods & bit) != 0u16 && grant.role == identity.role {
+                    return identity
+                }
             }
         }
-        fail http.Answered { answer: http.Response.status_problem(403) }
+        fail forbidden()
     }
 }
