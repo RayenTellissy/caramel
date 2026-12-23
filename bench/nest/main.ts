@@ -9,6 +9,21 @@ function valid(value: number) {
   return Number.isInteger(value) && value >= 1 && value <= 1_000_000
 }
 
+type Order = { quantity: number, unit_price: number }
+
+function subtotal(item: Order) {
+  if (!valid(item?.quantity) || !valid(item?.unit_price)) {
+    throw new UnprocessableEntityException()
+  }
+  return item.quantity * item.unit_price
+}
+
+function requireJson(type: string) {
+  if (type?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+    throw new UnsupportedMediaTypeException()
+  }
+}
+
 @Controller('v1')
 class BenchController {
   @Get('items/:id')
@@ -18,14 +33,21 @@ class BenchController {
 
   @Post('quotes')
   @HttpCode(200)
-  quote(@Headers('content-type') type: string, @Body() input: { quantity: number, unit_price: number }) {
-    if (type?.split(';')[0].trim().toLowerCase() !== 'application/json') {
-      throw new UnsupportedMediaTypeException()
-    }
-    if (!valid(input?.quantity) || !valid(input?.unit_price)) {
+  quote(@Headers('content-type') type: string, @Body() input: Order) {
+    requireJson(type)
+    return { total: subtotal(input) }
+  }
+
+  @Post('carts')
+  @HttpCode(200)
+  cart(@Headers('content-type') type: string, @Body() input: { items: Order[] }) {
+    requireJson(type)
+    if (!Array.isArray(input?.items) || !input.items.length) {
       throw new UnprocessableEntityException()
     }
-    return { total: input.quantity * input.unit_price }
+    let total = 0
+    for (const item of input.items) total += subtotal(item)
+    return { total }
   }
 }
 

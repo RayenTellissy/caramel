@@ -38,6 +38,7 @@ bench-build:
 	$(BLOOD) build --release benchapi.main -o bin/bench-caramel
 	$(GO) build -o bin/bench-go bench/go/main.go
 	$(GO) build -o bin/bench-load bench/driver/main.go
+	cargo build --locked --release --manifest-path bench/rust/Cargo.toml --target-dir bench/rust/target
 	npm --prefix bench/nest ci --ignore-scripts --no-audit --no-fund
 	npm --prefix bench/nest run build
 

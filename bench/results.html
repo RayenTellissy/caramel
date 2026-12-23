@@ -8,21 +8,28 @@
 *{box-sizing:border-box}
 body{margin:0;color:var(--foreground,#202329);font:14px/1.5 var(--font-sans,system-ui,sans-serif);font-variant-numeric:tabular-nums}
 main{max-width:780px;margin:auto}
-header,nav,.heading{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+header,nav,.heading,.controls{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 header{margin-bottom:15px}
+.controls{gap:14px}
+label{font-size:12px;cursor:pointer;display:flex;align-items:center;gap:4px}
+#download{text-decoration:underline;text-underline-offset:3px;padding:8px 0}
+.extra{opacity:.83}
+
 nav{gap:3px;padding:3px;border-radius:var(--radius,8px);background:var(--secondary,#eeeef1)}
 button{cursor:pointer;font:inherit;color:inherit;background:transparent;border:none;border-radius:calc(var(--radius,8px) - 2px);padding:4px 11px;font-size:12px}
 button[aria-pressed=true]{background:var(--card,#fff);box-shadow:0 1px 3px #0002;font-weight:600}
 button:focus-visible{outline:2px solid var(--ring,#3565aa)}
 h2,h3{margin:0;font-size:14px;letter-spacing:-.02em}
-h2{font-size:16px}
+h2{font-size:16px;display:flex;align-items:center;gap:8px}
 .heading{margin-bottom:6px;padding-top:10px;border-top:1px solid var(--border,#ddd)}
 .small,.labels,footer{font-size:12px;opacity:.78}
 .row{display:grid;grid-template-columns:104px minmax(36px,1fr) 85px 76px;align-items:center;gap:10px;height:30px}
 .row>*:nth-last-child(-n+2){text-align:right}
 .labels{height:20px}
-.track{height:12px;border-radius:3px;background:var(--secondary,#eeeef1)}
-.bar{height:100%;border-radius:3px}
+.track{height:12px;border-radius:6px;background:var(--secondary,#eeeef1)}
+.bar{height:100%;border-radius:6px;background:color-mix(in srgb,var(--foreground,#39231c) 55%,var(--background,#fff))}
+.syrup{display:block;height:28px}
+.row:has(.syrup){margin-bottom:8px}
 .name{font-weight:550}
 .rate{font-weight:650}
 section{margin-bottom:15px}
@@ -40,53 +47,219 @@ th:first-child,td:first-child{text-align:left}
 <body>
 <main>
 <header>
-<h2>HTTP throughput and p99 latency</h2>
+<h2><img id="mark" alt="Caramel" width="30" height="30" src="data:image/png;base64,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">HTTP throughput and p99 latency</h2>
+<div class="controls">
+<label><input id="variants" type="checkbox">Include variants</label>
 <nav aria-label="Concurrent clients">
 <button data-n="1" aria-pressed="false">1 client</button>
 <button data-n="32" aria-pressed="true">32 clients</button>
 </nav>
+</div>
 </header>
 <div id="plots" aria-live="polite"></div>
 <footer>
 <p id="method"></p>
-<p>Managed adds Caramel’s public guard, limiter, counters and response headers. Go uses net/http. Go (1 P) sets GOMAXPROCS to 1. All servers run separately on loopback with HTTP/1.1 keep-alive.</p>
+<p>Caramel on Blood, NestJS on Express, Go net/http and Rust with Axum. One process at a time on HTTP/1.1 loopback. Longer bars mean more verified responses per second. Lower p99 is better.</p>
+<p hidden id="extra">Managed adds Caramel’s public guard, limiter, counters and response headers. Go (1 P) uses GOMAXPROCS=1. Rust (1T) uses Tokio’s current-thread runtime.</p>
 <details><summary>Trial ranges and latency percentiles</summary><div class="scroll"><table>
 <thead><tr><th>Server</th><th>Req/s range</th><th>p50 ms</th><th>p95 ms</th><th>p99 ms</th></tr></thead>
 <tbody id="ranges"></tbody></table></div></details>
+<button id="download">Save 32-client comparison as PNG</button>
 </footer>
 </main>
 <script>
-const data={"rows": [{"name": "Caramel", "case": "get", "clients": 1, "rps": 68876.87085586715, "p50_ms": 0.014292, "p95_ms": 0.017875, "p99_ms": 0.020791, "low": 65088.50370015928, "high": 73854.6707189506}, {"name": "Caramel", "case": "post", "clients": 1, "rps": 73582.0802239972, "p50_ms": 0.013334, "p95_ms": 0.016125, "p99_ms": 0.018875, "low": 66019.72628221483, "high": 73828.76005652982}, {"name": "Caramel", "case": "get", "clients": 32, "rps": 187364.22192966807, "p50_ms": 0.160209, "p95_ms": 0.292875, "p99_ms": 0.387375, "low": 186154.38471101157, "high": 203631.60329785253}, {"name": "Caramel", "case": "post", "clients": 32, "rps": 192354.00656036023, "p50_ms": 0.156875, "p95_ms": 0.277542, "p99_ms": 0.365209, "low": 191345.9815229579, "high": 208163.63084913834}, {"name": "Managed", "case": "get", "clients": 1, "rps": 67065.80021098116, "p50_ms": 0.014417, "p95_ms": 0.017292, "p99_ms": 0.020333, "low": 65745.62061489624, "high": 68604.02834730511}, {"name": "Managed", "case": "post", "clients": 1, "rps": 67469.79716712292, "p50_ms": 0.014333, "p95_ms": 0.017292, "p99_ms": 0.021042, "low": 61998.33985828816, "high": 68884.20434899493}, {"name": "Managed", "case": "get", "clients": 32, "rps": 187208.2456501397, "p50_ms": 0.159042, "p95_ms": 0.293458, "p99_ms": 0.397292, "low": 182555.27999541193, "high": 192473.3994357426}, {"name": "Managed", "case": "post", "clients": 32, "rps": 181352.13529641344, "p50_ms": 0.164959, "p95_ms": 0.307875, "p99_ms": 0.422, "low": 177014.66305173642, "high": 192296.27150256847}, {"name": "NestJS", "case": "get", "clients": 1, "rps": 36858.19437185227, "p50_ms": 0.026208, "p95_ms": 0.032958, "p99_ms": 0.040875, "low": 35175.91374063364, "high": 37164.46808355055}, {"name": "NestJS", "case": "post", "clients": 1, "rps": 34761.81605785033, "p50_ms": 0.027042, "p95_ms": 0.03625, "p99_ms": 0.041041, "low": 33178.63848555506, "high": 36813.28449503256}, {"name": "NestJS", "case": "get", "clients": 32, "rps": 86546.34720589215, "p50_ms": 0.352458, "p95_ms": 0.440084, "p99_ms": 0.721666, "low": 79715.57513983875, "high": 88628.32940350735}, {"name": "NestJS", "case": "post", "clients": 32, "rps": 81785.13972844474, "p50_ms": 0.374542, "p95_ms": 0.46825, "p99_ms": 0.764166, "low": 76655.58599372536, "high": 82870.52774233013}, {"name": "Go", "case": "get", "clients": 1, "rps": 36963.18967554108, "p50_ms": 0.026041, "p95_ms": 0.037541, "p99_ms": 0.044958, "low": 36703.13067474759, "high": 40352.64523971938}, {"name": "Go", "case": "post", "clients": 1, "rps": 37807.78653723721, "p50_ms": 0.025166, "p95_ms": 0.036625, "p99_ms": 0.044208, "low": 35210.50339106018, "high": 40501.94347953788}, {"name": "Go", "case": "get", "clients": 32, "rps": 158357.4828186321, "p50_ms": 0.175625, "p95_ms": 0.370375, "p99_ms": 0.692042, "low": 156713.89477031867, "high": 163063.06645131487}, {"name": "Go", "case": "post", "clients": 32, "rps": 156394.16291679422, "p50_ms": 0.178792, "p95_ms": 0.385417, "p99_ms": 0.73625, "low": 153521.42089637887, "high": 159351.9601226542}, {"name": "Go (1 P)", "case": "get", "clients": 1, "rps": 51839.49889348395, "p50_ms": 0.018666, "p95_ms": 0.023916, "p99_ms": 0.033959, "low": 50358.524741422756, "high": 52147.33703957174}, {"name": "Go (1 P)", "case": "post", "clients": 1, "rps": 48674.91075455113, "p50_ms": 0.020042, "p95_ms": 0.026125, "p99_ms": 0.035417, "low": 47705.514000076124, "high": 49563.796565396995}, {"name": "Go (1 P)", "case": "get", "clients": 32, "rps": 138664.47154749467, "p50_ms": 0.2285, "p95_ms": 0.416166, "p99_ms": 0.485417, "low": 135502.96379592863, "high": 155256.31857437483}, {"name": "Go (1 P)", "case": "post", "clients": 32, "rps": 131177.7040894035, "p50_ms": 0.241292, "p95_ms": 0.447916, "p99_ms": 0.5355, "low": 128203.16953672719, "high": 133014.6443300514}], "cpu": "Apple M5", "rounds": 5, "duration": 2, "count": 20373578, "errors": 0};
-const servers=["Caramel","Managed","NestJS","Go","Go (1 P)"];
-const colors=["var(--chart-1,#ba611a)","var(--chart-2,#968136)","var(--chart-3,#bc4268)","var(--chart-4,#207f98)","var(--chart-5,#6854ac)"];
+// The right edge of the drop stays on the throughput scale.
+function caramelBar(ctx, x, y, width, drip) {
+  ctx.save()
+  ctx.translate(x, y)
+  if (width < 44) ctx.scale(width / 44, 1)
+  const w = Math.max(width, 44), tip = 16 + drip
+  ctx.beginPath()
+  ctx.moveTo(8, 0)
+  ctx.lineTo(w - 12, 0)
+  ctx.bezierCurveTo(w - 4, 0, w, 2, w, 9)
+  ctx.bezierCurveTo(w, 16, w - 4, tip - 13, w - 2, tip - 8)
+  ctx.bezierCurveTo(w + 1, tip + 2, w - 14, tip + 3, w - 13, tip - 6)
+  ctx.bezierCurveTo(w - 12, tip - 14, w - 10, 15, w - 23, 16)
+  ctx.bezierCurveTo(w * .6, 14, w * .3, 17, 7, 16)
+  ctx.bezierCurveTo(-2, 15, -3, 1, 8, 0)
+  ctx.closePath()
+  ctx.clip()
+
+  const syrup = ctx.createLinearGradient(0, 0, 0, 16)
+  for (const [stop, color] of [[0,"#ffbe56"],[.16,"#ff930e"],[.55,"#ee6402"],[.85,"#b43800"],[1,"#7e2202"]])
+    syrup.addColorStop(stop, color)
+  ctx.fillStyle = syrup
+  ctx.fillRect(0, 0, w, tip + 1)
+  const bead = ctx.createRadialGradient(w - 6, tip - 5, 0, w - 6, tip - 5, drip + 10)
+  bead.addColorStop(0, "#ffbd20")
+  bead.addColorStop(.28, "#ff7d00")
+  bead.addColorStop(.7, "#ec5701ee")
+  bead.addColorStop(1, "#fa740000")
+  ctx.fillStyle = bead
+  ctx.fillRect(0, 0, w, tip + 1)
+
+  function gleam(cx, cy, rx, ry, angle, color) {
+    ctx.fillStyle = color
+    ctx.beginPath()
+    ctx.ellipse(cx, cy, rx, ry, angle, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  gleam(w * .31, 3.1, w * .27, 1.15, -.006, "#fff6cbd4")
+  gleam(w * .82, 2.8, w * .12, .9, .004, "#ffedb9ba")
+  gleam(5, 4.5, 2.6, 1, -.62, "#fff8d8")
+  gleam(w - 5.2, 4.6, 3, 1.1, .6, "#fff3c9")
+  gleam(w - 3.5, 11.6, 1, 3.5, .15, "#ffce62")
+  gleam(w - 10.1, tip - 7, 1.3, 3, .15, "#fff7cd")
+  gleam(w - 6, tip - 2.6, 2.3, 1, -.38, "#fff485")
+  ctx.restore()
+}
+
+// The README and the interactive report use the same 32-client snapshot.
+function drawFigure(canvas, data, mark) {
+  const width = 1000, height = 552
+  canvas.width = width * 2
+  canvas.height = height * 2
+  const ctx = canvas.getContext("2d")
+  ctx.scale(2, 2)
+  const paper = "#ffefd6", muted = "#c9b8af", orange = "#ffb663"
+  const font = '"Helvetica Neue", Arial, sans-serif'
+  const mono = 'Menlo, Consolas, monospace'
+  function label(value, x, y, size, color = paper, weight = 400, align = "left", face = font) {
+    ctx.fillStyle = color
+    ctx.font = weight + " " + size + "px " + face
+    ctx.textAlign = align
+    ctx.fillText(value, x, y)
+  }
+  function rect(x, y, w, h, color) {
+    ctx.fillStyle = color
+    ctx.fillRect(x, y, w, h)
+  }
+
+  const stacks = [
+    ["Caramel", "Blood"], ["NestJS", "Express"], ["Go", "net/http"], ["Rust", "Axum"]
+  ]
+  const cases = [["get", "Read item"], ["post", "Single quote"], ["cart", "64-item cart"]]
+  const rows = data.rows.filter(row => row.clients === 32 && stacks.some(([name]) => name === row.name))
+  const max = Math.max(...rows.map(row => row.rps))
+  const fmt = n => Math.round(n).toLocaleString("en-US")
+
+  const background = ctx.createLinearGradient(0, 0, width, height)
+  background.addColorStop(0, "#351a12")
+  background.addColorStop(.38, "#1b1111")
+  background.addColorStop(1, "#26181a")
+  rect(0, 0, width, height, background)
+  ctx.strokeStyle = "#ff974637"
+  ctx.lineWidth = .8
+  for (let i = 0; i < 22; i++) {
+    ctx.beginPath()
+    ctx.moveTo(420 + i * 6, 0)
+    ctx.bezierCurveTo(560, 105 - 4 * i, 630, 6 * i - 80, 650 + i * 4, 0)
+    ctx.stroke()
+  }
+  ctx.drawImage(mark, 29, 15, 60, 60)
+  label("Caramel", 99, 58, 38, paper, 800, "left", 'Fraunces, Georgia, serif')
+  rect(280, 33, 1, 25, "#876454")
+  label("HTTP benchmark", 303, 53, 21, paper, 500)
+  label("32 concurrent clients", 965, 53, 21, orange, 600, "right")
+  label("Median requests per second", 34, 99, 19, paper, 500)
+  label("p99 latency in milliseconds", 965, 99, 19, muted, 400, "right")
+  rect(34, 119, 932, 1, "#5c4135")
+  label("Server", 34, 155, 19, muted, 500)
+  cases.forEach(([, title], i) => label(title, 230 + i * 254, 155, 19, muted, 500))
+
+  stacks.forEach(([name, adapter], index) => {
+    const y = 201 + index * 75 + (index ? 14 : 0)
+    const ink = index === 0 ? orange : paper
+    label(name, 34, y, 24, ink, 700)
+    label(adapter, 34, y + 22, 16, muted)
+    cases.forEach(([key], i) => {
+      const row = rows.find(row => row.case === key && row.name === name)
+      const x = 230 + i * 254
+      label(fmt(row.rps), x, y, 25, ink, 700)
+      label(row.p99_ms.toFixed(3) + " ms", x + 228, y, 16, muted, 400, "right", mono)
+      const length = 228 * row.rps / max
+      ctx.fillStyle = "#432f2b"
+      ctx.beginPath()
+      ctx.roundRect(x, y + 10, 228, 16, 8)
+      ctx.fill()
+      if (index === 0) {
+        caramelBar(ctx, x, y + 10, length, [16, 21, 14][i])
+      } else {
+        ctx.fillStyle = "#bba89e"
+        ctx.beginPath()
+        ctx.roundRect(x, y + 10, length, 16, 8)
+        ctx.fill()
+      }
+    })
+  })
+
+  rect(34, 488, 932, 1, "#5c4135")
+  label([data.cpu, "HTTP/1.1 loopback", data.rounds + " trials × " + data.duration + " s",
+         fmt(data.errors) + " errors"].join("    ·    "), 34, 527, 18, muted, 500)
+  label(data.date, 965, 527, 16, muted, 400, "right", mono)
+}
+
+const data={"rows": [{"name": "Caramel", "case": "get", "clients": 32, "rps": 203373.8228633867, "p50_ms": 0.146709, "p95_ms": 0.264792, "p99_ms": 0.347458, "low": 193375.4265363912, "high": 206140.43157958734}, {"name": "NestJS", "case": "get", "clients": 32, "rps": 85993.83640584812, "p50_ms": 0.352667, "p95_ms": 0.454125, "p99_ms": 0.724333, "low": 85091.37326402917, "high": 88445.5066292707}, {"name": "Go", "case": "get", "clients": 32, "rps": 159221.85552701974, "p50_ms": 0.179292, "p95_ms": 0.365083, "p99_ms": 0.685417, "low": 150115.77610424455, "high": 161401.5155996489}, {"name": "Rust", "case": "get", "clients": 32, "rps": 176531.10653021265, "p50_ms": 0.173792, "p95_ms": 0.288125, "p99_ms": 0.37875, "low": 170998.9267917728, "high": 177038.54968671352}, {"name": "Managed", "case": "get", "clients": 32, "rps": 200415.30497642906, "p50_ms": 0.147625, "p95_ms": 0.2695, "p99_ms": 0.357208, "low": 191186.34322551615, "high": 202589.63187660836}, {"name": "Go (1 P)", "case": "get", "clients": 32, "rps": 155131.84521741804, "p50_ms": 0.203667, "p95_ms": 0.376667, "p99_ms": 0.469375, "low": 144061.79007162424, "high": 157761.41934485783}, {"name": "Rust (1T)", "case": "get", "clients": 32, "rps": 180333.48247265408, "p50_ms": 0.171209, "p95_ms": 0.227875, "p99_ms": 0.332625, "low": 165655.565116509, "high": 183232.55920050645}, {"name": "Caramel", "case": "post", "clients": 32, "rps": 204548.16889791322, "p50_ms": 0.146166, "p95_ms": 0.262292, "p99_ms": 0.343792, "low": 202376.41717413536, "high": 206092.66790368862}, {"name": "NestJS", "case": "post", "clients": 32, "rps": 81153.24826140486, "p50_ms": 0.374583, "p95_ms": 0.475709, "p99_ms": 0.76425, "low": 80645.92391582945, "high": 81655.54682798713}, {"name": "Go", "case": "post", "clients": 32, "rps": 156853.51039205692, "p50_ms": 0.182125, "p95_ms": 0.380167, "p99_ms": 0.716375, "low": 154942.1124483683, "high": 158437.34203300727}, {"name": "Rust", "case": "post", "clients": 32, "rps": 173840.52631677623, "p50_ms": 0.175625, "p95_ms": 0.295709, "p99_ms": 0.389041, "low": 172312.7492366955, "high": 174475.5709911925}, {"name": "Managed", "case": "post", "clients": 32, "rps": 202112.0269347086, "p50_ms": 0.147, "p95_ms": 0.265833, "p99_ms": 0.352666, "low": 197834.51557268045, "high": 203759.517234286}, {"name": "Go (1 P)", "case": "post", "clients": 32, "rps": 141131.3692216567, "p50_ms": 0.223125, "p95_ms": 0.418417, "p99_ms": 0.524167, "low": 138218.8681641273, "high": 144826.83243066637}, {"name": "Rust (1T)", "case": "post", "clients": 32, "rps": 175615.05447239193, "p50_ms": 0.177375, "p95_ms": 0.230291, "p99_ms": 0.31625, "low": 151272.45384085958, "high": 177184.94017509642}, {"name": "Caramel", "case": "cart", "clients": 32, "rps": 185621.80582623297, "p50_ms": 0.154583, "p95_ms": 0.293292, "p99_ms": 0.370417, "low": 182308.931168886, "high": 190538.4323026974}, {"name": "NestJS", "case": "cart", "clients": 32, "rps": 60911.86092014396, "p50_ms": 0.499625, "p95_ms": 0.615583, "p99_ms": 1.018208, "low": 60445.06263167109, "high": 61826.85897943227}, {"name": "Go", "case": "cart", "clients": 32, "rps": 107901.42410271373, "p50_ms": 0.208167, "p95_ms": 0.874, "p99_ms": 1.145916, "low": 107350.66168028623, "high": 111659.63220349666}, {"name": "Rust", "case": "cart", "clients": 32, "rps": 162261.25783455008, "p50_ms": 0.1875, "p95_ms": 0.319833, "p99_ms": 0.489791, "low": 156329.86044810107, "high": 163783.19650757633}, {"name": "Managed", "case": "cart", "clients": 32, "rps": 183872.7936544673, "p50_ms": 0.152834, "p95_ms": 0.295458, "p99_ms": 0.390167, "low": 147285.94154847978, "high": 185279.4859456}, {"name": "Go (1 P)", "case": "cart", "clients": 32, "rps": 67456.26473278504, "p50_ms": 0.479041, "p95_ms": 0.874791, "p99_ms": 0.989959, "low": 62993.494457624525, "high": 68109.49212272072}, {"name": "Rust (1T)", "case": "cart", "clients": 32, "rps": 86304.14506857391, "p50_ms": 0.378084, "p95_ms": 0.418084, "p99_ms": 0.517541, "low": 82387.48608493262, "high": 87034.34193723396}, {"name": "Caramel", "case": "get", "clients": 1, "rps": 63301.68349158254, "p50_ms": 0.0155, "p95_ms": 0.018875, "p99_ms": 0.021583, "low": 62695.64865358494, "high": 63689.690850240615}, {"name": "NestJS", "case": "get", "clients": 1, "rps": 34874.587329008136, "p50_ms": 0.028, "p95_ms": 0.034959, "p99_ms": 0.040416, "low": 34209.62227445565, "high": 35308.99977740015}, {"name": "Go", "case": "get", "clients": 1, "rps": 41703.289752864715, "p50_ms": 0.023083, "p95_ms": 0.032208, "p99_ms": 0.0405, "low": 41111.92186359879, "high": 41847.31168709741}, {"name": "Rust", "case": "get", "clients": 1, "rps": 53689.840071330764, "p50_ms": 0.017875, "p95_ms": 0.024917, "p99_ms": 0.030583, "low": 52103.10703836671, "high": 53799.327508406146}, {"name": "Managed", "case": "get", "clients": 1, "rps": 62371.403573453324, "p50_ms": 0.015791, "p95_ms": 0.018917, "p99_ms": 0.022125, "low": 61463.02237085316, "high": 62533.1091680677}, {"name": "Go (1 P)", "case": "get", "clients": 1, "rps": 49712.51840997791, "p50_ms": 0.019333, "p95_ms": 0.025958, "p99_ms": 0.032375, "low": 44436.30930157863, "high": 50104.60855774564}, {"name": "Rust (1T)", "case": "get", "clients": 1, "rps": 53311.12682211224, "p50_ms": 0.017917, "p95_ms": 0.024792, "p99_ms": 0.028167, "low": 52263.19188235226, "high": 54379.18617771656}, {"name": "Caramel", "case": "post", "clients": 1, "rps": 63933.02983649858, "p50_ms": 0.01525, "p95_ms": 0.019125, "p99_ms": 0.021917, "low": 63273.485902927045, "high": 64647.03366350057}, {"name": "NestJS", "case": "post", "clients": 1, "rps": 32717.60467318273, "p50_ms": 0.029833, "p95_ms": 0.036709, "p99_ms": 0.041875, "low": 31497.25392770369, "high": 33062.01440166347}, {"name": "Go", "case": "post", "clients": 1, "rps": 40705.54800559495, "p50_ms": 0.023583, "p95_ms": 0.032666, "p99_ms": 0.041542, "low": 39506.73826785898, "high": 40795.29688021683}, {"name": "Rust", "case": "post", "clients": 1, "rps": 52157.03491571966, "p50_ms": 0.018416, "p95_ms": 0.025541, "p99_ms": 0.033208, "low": 51499.01075939779, "high": 52739.57919089763}, {"name": "Managed", "case": "post", "clients": 1, "rps": 62338.6103836851, "p50_ms": 0.015791, "p95_ms": 0.019, "p99_ms": 0.022208, "low": 61254.9017471376, "high": 62809.70950509353}, {"name": "Go (1 P)", "case": "post", "clients": 1, "rps": 47600.15987305763, "p50_ms": 0.020417, "p95_ms": 0.027, "p99_ms": 0.034834, "low": 45889.59082546341, "high": 48712.08697021459}, {"name": "Rust (1T)", "case": "post", "clients": 1, "rps": 52957.08296297166, "p50_ms": 0.017875, "p95_ms": 0.025667, "p99_ms": 0.041375, "low": 48899.849217314935, "high": 53718.41804151815}, {"name": "Caramel", "case": "cart", "clients": 1, "rps": 56970.87537621011, "p50_ms": 0.017291, "p95_ms": 0.020458, "p99_ms": 0.024625, "low": 54646.98314883337, "high": 57027.28497862199}, {"name": "NestJS", "case": "cart", "clients": 1, "rps": 27777.923610710073, "p50_ms": 0.0355, "p95_ms": 0.04225, "p99_ms": 0.056958, "low": 27270.717638989565, "high": 28045.56003527695}, {"name": "Go", "case": "cart", "clients": 1, "rps": 29941.535906193454, "p50_ms": 0.032333, "p95_ms": 0.039416, "p99_ms": 0.059917, "low": 29663.297295857927, "high": 30095.373975621475}, {"name": "Rust", "case": "cart", "clients": 1, "rps": 33978.24303953701, "p50_ms": 0.028833, "p95_ms": 0.035875, "p99_ms": 0.04575, "low": 33275.37589948558, "high": 33998.75633091338}, {"name": "Managed", "case": "cart", "clients": 1, "rps": 55952.20507592704, "p50_ms": 0.017625, "p95_ms": 0.020833, "p99_ms": 0.025167, "low": 54330.62194036723, "high": 56201.229531582874}, {"name": "Go (1 P)", "case": "cart", "clients": 1, "rps": 31637.823350213326, "p50_ms": 0.031125, "p95_ms": 0.037958, "p99_ms": 0.050333, "low": 30942.718297492618, "high": 31694.873886096808}, {"name": "Rust (1T)", "case": "cart", "clients": 1, "rps": 35578.90290517397, "p50_ms": 0.027625, "p95_ms": 0.034167, "p99_ms": 0.039417, "low": 35141.6229655272, "high": 35850.57278664938}], "cpu": "Apple M5", "rounds": 5, "duration": 2, "date": "2026-12-23", "trials": 210, "warmup": 1, "count": 41029245, "connections": 0, "errors": 0};
+const primary=["Caramel","NestJS","Go","Rust"];
+const variants=["Managed","Go (1 P)","Rust (1T)"];
+const toggle=document.getElementById("variants");
 const fmt=x=>Math.round(x).toLocaleString("en-US");
 const plots=document.getElementById("plots");
 const ranges=document.getElementById("ranges");
-const buttons=document.querySelectorAll("button");
+const buttons=document.querySelectorAll("[data-n]");
+const resizeBars = new ResizeObserver(entries=>{
+  for (const {target, contentRect} of entries) {
+    const width=contentRect.width;
+    if (!width) continue;
+    target.width=Math.ceil(2*width);
+    target.height=56;
+    const ctx=target.getContext("2d");
+    ctx.scale(1.5,1.5);
+    caramelBar(ctx,0,0,target.width/1.5,16);
+  }
+});
 function draw(n){
+  resizeBars.disconnect();
   for(const button of buttons)button.setAttribute("aria-pressed",Number(button.dataset.n)===n);
-  const rows=data.rows.filter(r=>r.clients===n);
+  document.getElementById("extra").hidden=!toggle.checked;
+  const servers=toggle.checked ? [...primary,...variants] : primary;
+  const rows=data.rows.filter(r=>r.clients===n && servers.includes(r.name));
   const max=Math.max(...rows.map(r=>r.rps));
   plots.replaceChildren();
   ranges.replaceChildren();
-  for(const [key,title,desc] of [["get","GET /v1/items/42","Path ID and Boolean query"],["post","POST /v1/quotes","JSON validation and calculation"]]){
+  for(const [key,title,desc] of [["get","GET /v1/items/42","Path ID and Boolean query"],["post","POST /v1/quotes","Validate and price one item"],["cart","POST /v1/carts","Validate and total 64 items"]]){
     const section=document.createElement("section");
     section.innerHTML=`<div class="heading"><h3>${title}</h3><span class="small">${desc}</span></div>
       <div class="row labels"><span>Server</span><span></span><span>Req/s</span><span>p99 ms</span></div>`;
     ranges.insertAdjacentHTML("beforeend",`<tr><th colspan="5">${title}</th></tr>`);
     servers.forEach((name,i)=>{
       const r=rows.find(x=>x.case===key&&x.name===name);
-      section.insertAdjacentHTML("beforeend",`<div class="row"><span class="name">${name}</span>
-        <div class="track" aria-hidden="true"><div class="bar" style="background:${colors[i]};width:${100*r.rps/max}%"></div></div>
+      const width=100*r.rps/max;
+      const bar=name==="Caramel" || name==="Managed"
+        ? `<canvas class="syrup" style="width:${width}%"></canvas>`
+        : `<div class="bar" style="width:${width}%"></div>`;
+      section.insertAdjacentHTML("beforeend",`<div class="row ${i>=primary.length?"extra":""}"><span class="name">${name}</span>
+        <div class="track" aria-hidden="true">${bar}</div>
         <span class="rate">${fmt(r.rps)}</span><span>${r.p99_ms.toFixed(3)}</span></div>`);
       ranges.insertAdjacentHTML("beforeend",`<tr><td>${name}</td><td>${fmt(r.low)}–${fmt(r.high)}</td><td>${r.p50_ms.toFixed(3)}</td><td>${r.p95_ms.toFixed(3)}</td><td>${r.p99_ms.toFixed(3)}</td></tr>`);
     });
     plots.appendChild(section);
   }
+  plots.querySelectorAll(".syrup").forEach(canvas=>resizeBars.observe(canvas));
 }
 if(data){
   document.getElementById("method").textContent=`${data.cpu} · Medians of ${data.rounds} trials lasting ${data.duration} s each. ${fmt(data.count)} timed responses across both client counts. ${fmt(data.errors)} errors including warmup.`;
   for(const button of buttons)button.addEventListener("click",()=>draw(Number(button.dataset.n)));
+  toggle.addEventListener("change",()=>draw(Number(document.querySelector('[data-n][aria-pressed="true"]').dataset.n)));
+  document.getElementById("download").addEventListener("click",()=>{
+    const canvas=document.createElement("canvas");
+    drawFigure(canvas,data,document.getElementById("mark"));
+    const link=document.createElement("a");
+    link.href=canvas.toDataURL("image/png");
+    link.download="results.png";
+    link.click();
+  });
   draw(32);
 }
 </script>

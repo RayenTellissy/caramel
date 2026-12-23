@@ -15,6 +15,9 @@ pub struct Order {
 @derive(std.Json, Copy)
 pub struct Quote { pub total: i64 }
 
+@derive(std.Json)
+pub struct Cart { pub items: Vec<Order> }
+
 @derive(http.Api)
 @http.api(prefix: "/v1")
 pub service Bench {
@@ -24,15 +27,30 @@ pub service Bench {
     @http.post(path: "/quotes", status: 200, max_body: 4096)
     @http.body(input)
     fn quote(input: Order) -> Quote fails { http.Answered }
+
+    @http.post(path: "/carts", status: 200, max_body: 4096)
+    @http.body(input)
+    fn cart(input: Cart) -> Quote fails { http.Answered }
+}
+
+priv fn subtotal(input: Order) -> i64 fails { http.Answered } {
+    caramel.require(input.quantity >= 1 && input.quantity <= 1_000_000, "quantity", "Out of range.")?
+    caramel.require(input.unit_price >= 1 && input.unit_price <= 1_000_000, "unit_price", "Out of range.")?
+    input.quantity * input.unit_price
 }
 
 pub layer Controller: Bench {
     fn item(id: i64, active: bool) -> Item { Item { id, active } }
 
     fn quote(input: Order) -> Quote fails { http.Answered } {
-        caramel.require(input.quantity >= 1 && input.quantity <= 1_000_000, "quantity", "Out of range.")?
-        caramel.require(input.unit_price >= 1 && input.unit_price <= 1_000_000, "unit_price", "Out of range.")?
-        Quote { total: input.quantity * input.unit_price }
+        Quote { total: subtotal(input)? }
+    }
+
+    fn cart(input: Cart) -> Quote fails { http.Answered } {
+        caramel.require(!input.items.is_empty(), "items", "Empty cart.")?
+        let total = 0i64
+        for item in input.items { total += subtotal(item)? }
+        Quote { total }
     }
 }
 

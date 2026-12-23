@@ -1,8 +1,27 @@
-# Caramel
+<h1 align="center"><img src="docs/brand/banner.png" alt="Caramel — Typed HTTP APIs for Blood" width="100%"></h1>
+
+<p align="center">
+  <a href="#start-a-project">Quickstart</a> ·
+  <a href="#http-benchmarks">Benchmarks</a> ·
+  <a href="docs/coverage.md">Features</a> ·
+  <a href="docs/brand/README.md">Brand assets</a>
+</p>
 
 Caramel is an experimental HTTP API framework for [Blood 0.0.20](https://github.com/anomalyco/blood/tree/v0.0.20). Define a service once. Blood generates the router, URL builders and typed client. Caramel adds model schemas, a live OpenAPI 3.1 document, request validation, JSON problem responses and optional CORS.
 
-Choose `caramel.App` for the HTTP core or `caramel.Managed` to add guards, request hooks, operational endpoints, request IDs, security headers and a process-wide rate limiter. The [NestJS capability map](docs/coverage.md) distinguishes framework features, application examples and remaining work. [Blood's security policy](https://github.com/anomalyco/blood/blob/v0.0.20/.github/SECURITY.md) describes pre-alpha runtime risks and warns against using its cryptography and TLS in production. Keep these examples on loopback with disposable data and credentials.
+## HTTP benchmarks
+
+[![Caramel, NestJS with Express, Go net/http and Rust with Axum at 32 concurrent clients. The tables include throughput and p99 latency for all three workloads.](bench/results.png)](bench/results.md)
+
+[All results and trial ranges](bench/results.md) · [Method and reproduction](bench/README.md) · [Raw trials](bench/results.json) · [Interactive chart](bench/results.html)
+
+The chart compares one server process at a time on loopback. The full report includes one-client results, Caramel Managed and single-thread variants for Go and Rust. The tests cover HTTP routing, JSON and validation. They exclude databases, TLS, external authentication and network hops.
+
+Run `make bench-verify` to check the contracts or `make bench` to repeat the measurements.
+
+## Choose an API
+
+Use `caramel.App` for the HTTP core or `caramel.Managed` to add guards, request hooks, operational endpoints, request IDs, security headers and a process-wide rate limiter. The [NestJS capability map](docs/coverage.md) distinguishes framework features, application examples and remaining work. [Blood's security policy](https://github.com/anomalyco/blood/blob/v0.0.20/.github/SECURITY.md) describes pre-alpha runtime risks and warns against using its cryptography and TLS in production. Keep these examples on loopback with disposable data and credentials.
 
 ## Start a project
 
@@ -132,9 +151,3 @@ make verify
 This checks and lints the workspace, runs Blood tests, builds both applications in release mode and runs a [real socket test](service/smoke.py) against a temporary database. The test checks startup refusal, concurrent retries, authentication, logs, restart, activity delivery and graceful shutdown. The [CLI checks](cli/smoke.py) generate and check both starter projects and export both schemas without starting a server. Use `make test` for in-process tests alone. The [CI workflow](.github/workflows/verify.yml) runs verification and benchmark contract checks on macOS and Linux.
 
 To export a schema after building, run `./bin/tasks --openapi` or `./bin/service --openapi`. Neither command opens the database or requires credentials.
-
-## Benchmark
-
-[View results](bench/results.html) · [Raw measurements](bench/results.json) · [Method and reproduction](bench/README.md)
-
-`make bench` builds Caramel, NestJS with Express, Go with net/http, and a separate Go load driver. It checks matching responses before measuring the HTTP core at 1 and 32 concurrent clients. The managed variant uses public routes and no logging. The benchmark excludes SQLite, external authentication, TLS and network hops.

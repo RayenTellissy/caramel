@@ -50,33 +50,67 @@ func item(w http.ResponseWriter, r *http.Request) {
 	respond(w, Item{id, active == "true"})
 }
 
-func quote(w http.ResponseWriter, r *http.Request) {
+func decode(w http.ResponseWriter, r *http.Request, input any) bool {
 	contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || contentType != "application/json" {
 		w.WriteHeader(415)
-		return
+		return false
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
 	if err != nil {
 		w.WriteHeader(413)
-		return
+		return false
 	}
-	var input Order
-	if json.Unmarshal(body, &input) != nil {
+	if json.Unmarshal(body, input) != nil {
 		w.WriteHeader(400)
+		return false
+	}
+	return true
+}
+
+func (item Order) valid() bool {
+	return item.Quantity >= 1 && item.Quantity <= 1_000_000 && item.UnitPrice >= 1 && item.UnitPrice <= 1_000_000
+}
+
+func quote(w http.ResponseWriter, r *http.Request) {
+	var input Order
+	if !decode(w, r, &input) {
 		return
 	}
-	if input.Quantity < 1 || input.Quantity > 1_000_000 || input.UnitPrice < 1 || input.UnitPrice > 1_000_000 {
+	if !input.valid() {
 		w.WriteHeader(422)
 		return
 	}
 	respond(w, Quote{input.Quantity * input.UnitPrice})
 }
 
+func cart(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Items []Order `json:"items"`
+	}
+	if !decode(w, r, &input) {
+		return
+	}
+	if len(input.Items) == 0 {
+		w.WriteHeader(422)
+		return
+	}
+	var total int64
+	for _, item := range input.Items {
+		if !item.valid() {
+			w.WriteHeader(422)
+			return
+		}
+		total += item.Quantity * item.UnitPrice
+	}
+	respond(w, Quote{total})
+}
+
 func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/items/{id}", item)
 	mux.HandleFunc("POST /v1/quotes", quote)
+	mux.HandleFunc("POST /v1/carts", cart)
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "0"

@@ -75,7 +75,7 @@ func (w *worker) one() error {
 func main() {
 	port := flag.Int("port", 0, "loopback server port")
 	clients := flag.Int("clients", 32, "concurrent requests")
-	workload := flag.String("case", "get", "get or post")
+	workload := flag.String("case", "get", "get, post or cart")
 	warm := flag.Duration("warmup", time.Second, "untimed warmup")
 	duration := flag.Duration("duration", 3*time.Second, "measurement time")
 	flag.Parse()
@@ -90,9 +90,20 @@ func main() {
 	case "post":
 		body = `{"quantity":3,"unit_price":125}`
 		expected = `{"total":375}`
-		head = fmt.Sprintf("POST /v1/quotes HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n", len(body))
+		head = "POST /v1/quotes HTTP/1.1\r\n"
+	case "cart":
+		items := make([]string, 64)
+		for i := range items {
+			items[i] = fmt.Sprintf(`{"quantity":%d,"unit_price":%d}`, i%5+1, 100+i*7)
+		}
+		body = `{"items":[` + strings.Join(items, ",") + `]}`
+		expected = `{"total":61350}`
+		head = "POST /v1/carts HTTP/1.1\r\n"
 	default:
 		panic("unknown workload")
+	}
+	if body != "" {
+		head += fmt.Sprintf("Content-Type: application/json\r\nContent-Length: %d\r\n", len(body))
 	}
 	wire := []byte(head + "Host: " + address + "\r\nConnection: keep-alive\r\n\r\n" + body)
 	workers := make([]worker, *clients)
@@ -157,10 +168,15 @@ func main() {
 	if n == 0 {
 		panic("no successful responses: " + r.first)
 	}
+	var totalNS int64
+	for _, ns := range r.latencies {
+		totalNS += ns
+	}
 	sort.Slice(r.latencies, func(i, j int) bool { return r.latencies[i] < r.latencies[j] })
 	ms := func(q float64) float64 { return float64(r.latencies[int(math.Ceil(float64(n)*q))-1]) / 1e6 }
 	json.NewEncoder(os.Stdout).Encode(map[string]any{
 		"success": n, "errors": r.failures, "warmup_errors": before.failures, "new_connections": r.connections,
+		"mean_ms": float64(totalNS) / float64(n) / 1e6,
 		"seconds": seconds, "rps": float64(n) / seconds, "p50_ms": ms(.50), "p95_ms": ms(.95), "p99_ms": ms(.99),
 	})
 	if before.failures+r.failures > 0 {

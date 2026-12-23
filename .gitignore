@@ -18,3 +18,4 @@ bench/nest/dist/
 .env
 bench/results.partial
 __pycache__/
+bench/rust/target/
