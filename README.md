@@ -17,7 +17,9 @@ Caramel is an experimental HTTP API framework for [Blood 0.0.20](https://github.
 
 The chart compares one server process at a time on loopback. The full report includes one-client results, Caramel Managed and single-thread variants for Go and Rust. The tests cover HTTP routing, JSON and validation. They exclude databases, TLS, external authentication and network hops.
 
-Run `make bench-verify` to check the contracts or `make bench` to repeat the measurements.
+The [before-and-after benchmarks](bench/scale/README.md) measure how credential count, task count and upload size affect throughput. They also time a durable note write through to the first read of its activity entry.
+
+Run `make bench-verify` to check the contracts or `make bench` to repeat the cross-framework comparison.
 
 ## Choose an API
 
@@ -57,6 +59,8 @@ curl "$base/openapi.json"
 
 The create response includes a `Location` header. Use that path to read or delete the task with `GET` or `DELETE`. A blank title or a title longer than 200 UTF-8 bytes after trimming returns 422.
 
+Both filters preserve creation order. The store indexes open and completed IDs in groups of 64. When few tasks match, the handler reads just those tasks. For larger results it walks the ordered collection once. Listing every task still takes time and memory proportional to the size of the list.
+
 ## Run the persistent API
 
 [The notes service](service/main.blood) uses SQLite, a local read cache, role-based access and structured logs. It creates a database on first use and applies migrations before listening. The following commands generate disposable local credentials and keep the data in a new directory.
@@ -93,7 +97,8 @@ The admin token is required. The optional reader token must differ. Each token a
 
 - The reader can list and fetch notes. The admin can also create notes, inspect the activity feed, and access metrics and documentation. GET and HEAD share explicit `Rule.read` grants. A standalone `Rule` matches the exact method by default.
 - Retry a create with the same reference and trimmed title to get the same note. Changing the title under an existing reference returns 409. References are unique across the sample's single shared collection. Notes are immutable, so the 512-entry, 30-second local cache only stores successful single-record lookups.
-- Writes and pending events commit together. Once per second a callback projects pending entries into the activity feed, in batches of up to 1,024, until none remain or it has used 20 ms. Both activity routes return up to 100 published entries. The SSE response ends after the current batch. Send the last received ID to resume. Heavy jobs would block the HTTP reactor and belong in a separate worker.
+- Writes and pending events commit together. After a batch of HTTP requests creates notes, the server can publish their events before waiting for more I/O. A one-second timer also checks for pending work after a restart or failure. Deliveries share a 20 ms budget per second, checked between transactions of up to 1,024 entries. A busy server can defer work to the next tick.
+- Both activity routes return up to 100 published entries. The SSE response ends after the current batch. Send the last received ID to resume. Heavy jobs would block the HTTP reactor and belong in a separate worker.
 - `/livez` and `/readyz` are public and skip the limiter. Readiness checks database access. The default limiter allows 100 requests per second with a burst of 200 per process. Limiting applies to preflights too. Metrics count completed requests, including probes, through the previous request.
 - Managed requests go through admission, optional CORS preflight, route checks, guard, before hook, validation/handler, success hook, problem formatting and observation. The notes service logs the route template, request ID, status, duration and principal metadata. Request bodies, raw URLs and headers are excluded. Request IDs are process-local.
 - Custom routers must reserve `LIVE_ROUTE_ID`, `READY_ROUTE_ID` and `METRICS_ROUTE_ID` when using Managed. Setting `bearer_auth: true` only describes authentication in OpenAPI. The guard enforces it.
