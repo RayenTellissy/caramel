@@ -5,9 +5,11 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"math"
 	"net"
@@ -75,7 +77,8 @@ func (w *worker) one() error {
 func main() {
 	port := flag.Int("port", 0, "loopback server port")
 	clients := flag.Int("clients", 32, "concurrent requests")
-	workload := flag.String("case", "get", "get, post or cart")
+	workload := flag.String("case", "get", "get, post, cart, auth, tasks or upload")
+	size := flag.Int("size", 0, "number of credentials, seeded tasks or upload bytes")
 	warm := flag.Duration("warmup", time.Second, "untimed warmup")
 	duration := flag.Duration("duration", 3*time.Second, "measurement time")
 	flag.Parse()
@@ -85,8 +88,31 @@ func main() {
 	address := fmt.Sprintf("127.0.0.1:%d", *port)
 	head, expected := "GET /v1/items/42?active=true HTTP/1.1\r\n", `{"id":42,"active":true}`
 	body := ""
+	contentType := "application/json"
 	switch *workload {
 	case "get":
+	case "auth":
+		if *size < 1 {
+			panic("auth needs at least one credential")
+		}
+	case "tasks":
+		if *size < 2 {
+			panic("the task fixture needs at least two records")
+		}
+		head = "GET /v1/tasks?done=true HTTP/1.1\r\n"
+		expected = fmt.Sprintf(`[{"id":1,"title":"task","done":true},{"id":%d,"title":"task","done":true}]`, *size)
+	case "upload":
+		if *size < 1 || *size > 1<<20 {
+			panic("upload size must be between 1 byte and 1 MiB")
+		}
+		data := make([]byte, *size)
+		for i := range data {
+			data[i] = byte(i)
+		}
+		body = string(data)
+		head = "POST /upload HTTP/1.1\r\n"
+		contentType = "application/octet-stream"
+		expected = fmt.Sprintf(`{"size":%d,"crc":%d}`, len(data), crc32.ChecksumIEEE(data))
 	case "post":
 		body = `{"quantity":3,"unit_price":125}`
 		expected = `{"total":375}`
@@ -103,12 +129,20 @@ func main() {
 		panic("unknown workload")
 	}
 	if body != "" {
-		head += fmt.Sprintf("Content-Type: application/json\r\nContent-Length: %d\r\n", len(body))
+		head += fmt.Sprintf("Content-Type: %s\r\nContent-Length: %d\r\n", contentType, len(body))
 	}
-	wire := []byte(head + "Host: " + address + "\r\nConnection: keep-alive\r\n\r\n" + body)
+	tail := "Host: " + address + "\r\nConnection: keep-alive\r\n\r\n" + body
+	wire := []byte(head + tail)
 	workers := make([]worker, *clients)
 	for i := range workers {
-		workers[i] = worker{address: address, request: wire, expected: []byte(expected)}
+		request := wire
+		if *workload == "auth" {
+			// Spread clients across the table and prepare their credentials before timing.
+			id := i * *size / *clients
+			token := sha256.Sum256([]byte(fmt.Sprint(id)))
+			request = []byte(head + fmt.Sprintf("Authorization: Bearer %x\r\n", token) + tail)
+		}
+		workers[i] = worker{address: address, request: request, expected: []byte(expected)}
 		defer workers[i].close()
 	}
 	run := func(d time.Duration, timed bool) (result, float64) {

@@ -1,0 +1,52 @@
+namespace scaleapi
+
+@derive(std.Json, Copy)
+pub struct Item { pub id: i64, pub active: bool }
+
+@derive(std.Json, Copy)
+pub struct Receipt { pub size: u64, pub crc: u32 }
+
+@derive(http.Api)
+pub service Scale {
+    @http.get(path: "/v1/items/{id}")
+    fn item(id: i64, active: bool) -> Item
+
+    @http.post(path: "/upload", max_body: 1048576, status: 200)
+    @http.raw_body(data)
+    fn upload(data: Vec<u8>) -> Receipt
+}
+
+pub layer Controller: Scale {
+    fn item(id: i64, active: bool) -> Item { Item { id, active } }
+    fn upload(data: Vec<u8>) -> Receipt {
+        Receipt { size: data.len(), crc: std.hash.crc32(data) }
+    }
+}
+
+/// Deterministic fixtures for the authenticated read benchmark only.
+priv fn credentials(count: u64) -> Vec<caramel.Credential> {
+    let keys: Vec<caramel.Credential> = Vec.with_capacity(count)
+    for i in 0..count {
+        let token = std.enc.hex_32(std.crypto.sha256("$i"))
+        let principal = caramel.Principal { subject: "user-$i", role: "reader" }
+        keys.push(caramel.Credential { token, principal })
+    }
+    keys
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict, std.Malformed, std.Overflow } {
+    let cfg = caramel.Config { api: Scale.contract(), docs: false }
+    provide { std.sys.Host, Controller, Scale.App } {
+        let count = std.num.parse_u64(std.sys.Env.var("CARAMEL_CREDENTIALS") ?? "0")?
+        if count > 0 {
+            let keys = credentials(count)
+            let rules: Vec<caramel.Rule> = [caramel.Rule.read("/v1/items/{id}", ["reader"])]
+            let limits = caramel.Operations { requests_per_second: 1_000_000, burst: 1_000_000 }
+            provide { caramel.StaticTokens(move keys), caramel.Roles(move rules), caramel.Defaults, caramel.Managed(move cfg, limits) } {
+                caramel.serve(0)?
+            }
+        } else {
+            provide { caramel.App(move cfg) } { caramel.serve(0)? }
+        }
+    }
+}
