@@ -1,0 +1,38 @@
+namespace caramel
+
+priv fn check_frame(response: http.Response, head: bool, close: bool) {
+    let date = b"Date: Thu, 01 Jan 1970 00:00:00 GMT\r\n"
+    let expected = std.bytes.Bytes.new()
+    let actual = std.bytes.Bytes.new()
+    let mode = if head { http.BodyMode.HeadOnly } else { http.BodyMode.Full }
+    http.write_response(mut expected, response.clone(), date, close, mode)
+    let body = write_fast_response(mut actual, response.clone(), date, close, head)
+    actual.push_bytes(body.as_bytes())
+    assert std.bytes.eq(expected.view_of(), actual.view_of())
+}
+
+test "fast JSON framing agrees with the HTTP writer across the pipeline limit" {
+    for head in [false, true] {
+        for close in [false, true] {
+            check_frame(http.Response.empty(200).with_content_type("application/json"), head, close)
+            check_frame(http.Response.ok("{}").with_content_type("application/json"), head, close)
+            for size in [http.PIPE_CAP - 1, http.PIPE_CAP, http.PIPE_CAP + 1] {
+                let bytes: Vec<u8> = []
+                bytes.resize_u8(size, ' ')
+                let response = http.Response.bytes(200, move bytes).with_content_type("application/json")
+                check_frame(apply_managed_headers(move response, 123), head, close)
+            }
+        }
+    }
+}
+
+test "a partial send preserves exactly the outstanding prefix and body bytes" {
+    let wire = b"headpayload"
+    for split in 0..=wire.len() {
+        for sent in 0..=wire.len() {
+            let tx = std.bytes.Bytes.new()
+            append_unsent(mut tx, wire[..split], wire[split..], sent)
+            assert std.bytes.eq(tx.view_of(), wire[sent..])
+        }
+    }
+}

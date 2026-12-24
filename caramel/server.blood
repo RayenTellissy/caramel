@@ -3,6 +3,7 @@ namespace caramel
 priv const SRV_LISTENER_TOKEN: u64 = 0u64
 priv const SRV_SIGNAL_TOKEN: u64 = 18446744073709551614u64
 priv const SRV_READ_CAP: u64 = 4096u64
+priv const SRV_BODY_READ_CAP: u64 = 65536u64
 priv const SRV_RX_POOL_MAX: u64 = 64u64
 priv const SRV_ACCEPT_BUDGET: u64 = 1024u64
 priv const SRV_NO_FD_SIGNAL_MS: u64 = 50u64
@@ -186,9 +187,9 @@ priv fn is_pure_managed_headers(headers: str) -> bool {
     true
 }
 
-/// Fast-path HTTP/1.1 response writer for known-safe common responses (`200`/`201`/`204`/`4xx`/`5xx`,
-/// `application/json`, empty or pure Caramel managed headers). Falls back to `http.write_response`
-/// for arbitrary user headers, unusual status codes, or non-JSON content types.
+/// Only the standard JSON response and known managed headers can bypass
+/// the general writer's header validation. A large body fills a pipeline
+/// batch on its own and can go straight to the socket alongside the headers.
 @inline
 priv fn write_fast_response(
     mut tx: std.bytes.Bytes,
@@ -196,58 +197,30 @@ priv fn write_fast_response(
     date: [u8],
     close: bool,
     head_only: bool,
-) {
-    let status = resp.status
-    let fast_hdr = resp.headers.is_empty() || is_pure_managed_headers(resp.headers)
-    if fast_hdr && status == 200u16 && resp.content_type == "application/json" {
-        let http.Response { status: _, content_type: _, headers, body } = move resp
-        match move body {
-            .Text(text) => {
-                let tb: [u8] = text
-                let blen = tb.len()
-                let send_len = if head_only { 0u64 } else { blen }
-                tx.reserve(128u64 + date.len() + headers.len() + send_len)
-                tx.push_str("HTTP/1.1 200 OK\r\n")
-                tx.push_bytes(date)
-                if !headers.is_empty() { tx.push_str(headers) }
-                tx.push_str("Content-Type: application/json\r\n")
-                if close { tx.push_str("Connection: close\r\n") }
-                tx.push_str("Content-Length: ")
-                tx.push_u64(blen)
-                tx.push_str("\r\n\r\n")
-                if send_len > 0u64 { tx.push_bytes(tb) }
-                return
-            }
-            .Bytes(bytes) => {
-                let bb: [u8] = bytes.view_of()
-                let blen = bb.len()
-                let send_len = if head_only { 0u64 } else { blen }
-                tx.reserve(128u64 + date.len() + headers.len() + send_len)
-                tx.push_str("HTTP/1.1 200 OK\r\n")
-                tx.push_bytes(date)
-                if !headers.is_empty() { tx.push_str(headers) }
-                tx.push_str("Content-Type: application/json\r\n")
-                if close { tx.push_str("Connection: close\r\n") }
-                tx.push_str("Content-Length: ")
-                tx.push_u64(blen)
-                tx.push_str("\r\n\r\n")
-                if send_len > 0u64 { tx.push_bytes(bb) }
-                return
-            }
-            .Empty => {
-                tx.reserve(128u64 + date.len() + headers.len())
-                tx.push_str("HTTP/1.1 200 OK\r\n")
-                tx.push_bytes(date)
-                if !headers.is_empty() { tx.push_str(headers) }
-                tx.push_str("Content-Type: application/json\r\n")
-                if close { tx.push_str("Connection: close\r\n") }
-                tx.push_str("Content-Length: 0\r\n\r\n")
-                return
-            }
+) -> http.Body {
+    if resp.status == 200u16 && resp.content_type == "application/json"
+        && (resp.headers.is_empty() || is_pure_managed_headers(resp.headers)) {
+        let body = resp.body.as_bytes()
+        let separate = !head_only && body.len() >= http.PIPE_CAP
+        let send_len = if head_only || separate { 0u64 } else { body.len() }
+        tx.reserve(128u64 + date.len() + resp.headers.len() + send_len)
+        tx.push_str("HTTP/1.1 200 OK\r\n")
+        tx.push_bytes(date)
+        if !resp.headers.is_empty() { tx.push_str(resp.headers) }
+        if close {
+            tx.push_str("Content-Type: application/json\r\nConnection: close\r\nContent-Length: ")
+        } else {
+            tx.push_str("Content-Type: application/json\r\nContent-Length: ")
         }
+        tx.push_u64(body.len())
+        tx.push_str("\r\n\r\n")
+        if separate { return resp.body }
+        if send_len > 0u64 { tx.push_bytes(body) }
+        return .Empty
     }
     let mode = if head_only { http.BodyMode.HeadOnly } else { http.BodyMode.Full }
     http.write_response(mut tx, move resp, date, close, mode)
+    .Empty
 }
 
 priv fn write_options_star(mut tx: std.bytes.Bytes, allow: [u8], date: [u8], close: bool) {
@@ -259,6 +232,11 @@ priv fn write_options_star(mut tx: std.bytes.Bytes, allow: [u8], date: [u8], clo
     tx.push_str("\r\n")
     if close { tx.push_str("Connection: close\r\n") }
     tx.push_str("\r\n")
+}
+
+// Keep small buffers for reuse without pinning a large response per idle slot.
+priv fn srv_clear_tx(mut tx: std.bytes.Bytes) {
+    if tx.cap() > SRV_READ_CAP { tx = std.bytes.Bytes.new() } else { tx.clear() }
 }
 
 priv fn srv_release_slot(mut r: FastReactor, slot: u64) needs { std.sys.Net, std.sys.Poll } {
@@ -274,7 +252,7 @@ priv fn srv_release_slot(mut r: FastReactor, slot: u64) needs { std.sys.Net, std
     r.slots[slot].deadline_ms = 0u64
     r.slots[slot].sent = 0u64
     r.slots[slot].slow = .None
-    r.slots[slot].tx.clear()
+    srv_clear_tx(mut r.slots[slot].tx)
     let rx = std.mem.replace(mut r.slots[slot].rx, std.bytes.Bytes.new())
     if rx.cap() > 0u64 && rx.cap() <= SRV_READ_CAP && r.rx_pool.len() < SRV_RX_POOL_MAX {
         rx.clear()
@@ -386,6 +364,36 @@ priv fn srv_recv_buf(fd: i32, mut buf: std.bytes.Bytes, cap: u64) -> i64 needs {
     }
 }
 
+@cold
+priv fn srv_send_pair(fd: i32, prefix: [u8], body: [u8]) -> i64 needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    defer { let _ = std.os.into_raw(move f) }
+    try {
+        std.sys.Net.send_vectored2(f, prefix, body)?.to_i64()
+    } catch {
+        err => if srv_retryable_io(err) { -1i64 } else { -2i64 }
+    }
+}
+
+// Preserve only unsent bytes. A short write can stop in either slice.
+priv fn append_unsent(mut tx: std.bytes.Bytes, prefix: [u8], body: [u8], sent: u64) {
+    let len = prefix.len()
+    tx.reserve(len + body.len() - sent)
+    if sent < len { tx.push_bytes(prefix[sent..]) }
+    if !body.is_empty() { tx.push_bytes(body[std.u64.saturating_sub(sent, len)..]) }
+}
+
+@cold
+priv fn srv_defer_write(mut r: FastReactor, slot: u64, sent: u64, body: [u8], close: bool, now_ms: u64)
+    needs { std.sys.Net, std.sys.Poll } {
+    append_unsent(mut r.slots[slot].tx, r.scratch_tx.view_of(), body, sent)
+    r.scratch_tx.clear()
+    r.slots[slot].sent = 0u64
+    r.slots[slot].closing = close
+    r.slots[slot].deadline_ms = std.u64.saturating_add(now_ms, r.cfg.write_ms)
+    let _ = srv_sync_write(mut r, slot, true)
+}
+
 /// Seamless fallback to Blood's full `http.Conn` state machine for chunked bodies,
 /// `Expect: 100-continue`, partial multi-read requests, refusals requiring linger, etc.
 @cold
@@ -407,13 +415,7 @@ priv fn srv_enter_slow(
         let sent = if flushed > 0i64 { flushed.to_u64() } else { 0u64 }
         if sent < r.scratch_tx.len() {
             if at > 0u64 { r.slots[slot].rx.consume(at) }
-            r.slots[slot].tx.clear()
-            r.slots[slot].tx.push_bytes(r.scratch_tx.view_range(sent, r.scratch_tx.len()))
-            r.slots[slot].sent = 0u64
-            r.slots[slot].closing = false
-            r.slots[slot].deadline_ms = std.u64.saturating_add(now.ms, r.cfg.write_ms)
-            r.scratch_tx.clear()
-            let _ = srv_sync_write(mut r, slot, true)
+            srv_defer_write(mut r, slot, sent, b"", false, now.ms)
             return
         }
         r.scratch_tx.clear()
@@ -483,6 +485,16 @@ priv fn srv_drive_slow_flush(
     let _ = srv_sync_write(mut r, slot, want_write)
 }
 
+// Keep the initial read small. Once the head passes the route limits, use
+// the spare space in rx or the next normal doubling, bounded per poll turn.
+priv fn srv_read_size(conn: http.Conn) -> u64 {
+    if !conn.head_checked() { return SRV_READ_CAP }
+    let cap = conn.rx.cap()
+    let spare = cap - conn.rx.len()
+    let room = if spare < SRV_READ_CAP { cap } else { spare }
+    std.num.clamp(room, SRV_READ_CAP, SRV_BODY_READ_CAP)
+}
+
 @cold
 priv fn srv_drive_slow_event(
     mut r: FastReactor,
@@ -496,7 +508,8 @@ priv fn srv_drive_slow_event(
     if ev.error || (ev.hangup && !ev.readable && conn.phase() is .Closing { .. }) {
         conn.hung_up()
     } else if http.interest(conn) == .Read {
-        let got = srv_recv_buf(fd, mut conn.rx, SRV_READ_CAP)
+        let size = srv_read_size(conn)
+        let got = srv_recv_buf(fd, mut conn.rx, size)
         if got == 0i64 || got == -2i64 {
             conn.hung_up()
         } else if got > 0i64 {
@@ -517,7 +530,7 @@ priv fn srv_flush_pending_tx(mut r: FastReactor, slot: u64, router: http.Router,
     let fd = r.slots[slot].fd
     loop {
         if r.slots[slot].sent >= r.slots[slot].tx.len() {
-            r.slots[slot].tx.clear()
+            srv_clear_tx(mut r.slots[slot].tx)
             r.slots[slot].sent = 0u64
             if r.slots[slot].closing || r.draining {
                 srv_shutdown_write_raw(fd)
@@ -576,6 +589,7 @@ priv fn srv_drive_fast(
     let at: u64 = 0u64
     let close_now = false
     let handed_off = false
+    let separate = http.Body.Empty
     r.scratch_tx.clear()
 
     while at < rx_len && r.scratch_tx.len() < http.PIPE_CAP {
@@ -713,11 +727,12 @@ priv fn srv_drive_fast(
         let interim = status >= 100u16 && status < 200u16
         let c_now = req_close || rx_mutated || interim
         let head_only = head.method is .Head
-        write_fast_response(mut r.scratch_tx, move resp, now.date, c_now && !interim, head_only)
+        separate = write_fast_response(mut r.scratch_tx, move resp, now.date, c_now && !interim, head_only)
 
         at = body_end
         r.slots[slot].count += 1u64
         if c_now { close_now = true; break }
+        if !(separate is .Empty) { break }
     }
 
     if handed_off { return }
@@ -729,21 +744,20 @@ priv fn srv_drive_fast(
     }
 
     if r.scratch_tx.len() > 0u64 {
-        let written = srv_send_buf(fd, r.scratch_tx, 0u64)
+        let body = separate.as_bytes()
+        let written = if body.is_empty() {
+            srv_send_buf(fd, r.scratch_tx, 0u64)
+        } else {
+            srv_send_pair(fd, r.scratch_tx.view_of(), body)
+        }
         if written == -2i64 {
             r.scratch_tx.clear()
             srv_release_slot(mut r, slot)
             return
         }
         let sent = if written > 0i64 { written.to_u64() } else { 0u64 }
-        if sent < r.scratch_tx.len() {
-            r.slots[slot].tx.clear()
-            r.slots[slot].tx.push_bytes(r.scratch_tx.view_range(sent, r.scratch_tx.len()))
-            r.slots[slot].sent = 0u64
-            r.slots[slot].closing = close_now
-            r.slots[slot].deadline_ms = std.u64.saturating_add(now.ms, r.cfg.write_ms)
-            r.scratch_tx.clear()
-            let _ = srv_sync_write(mut r, slot, true)
+        if sent < r.scratch_tx.len() + body.len() {
+            srv_defer_write(mut r, slot, sent, body, close_now, now.ms)
             return
         }
         r.scratch_tx.clear()
@@ -847,7 +861,10 @@ priv fn min_opt_ms(a: Option<u64>, b: u64) -> Option<u64> {
     }
 }
 
-priv fn serve_fast(port: u16, options: http.ServeOptions, tick: |u64| -> http.TickAction)
+/// Run bounded work after each batch of I/O, before the next poll. The second
+/// argument is true when the periodic tick is due (every turn without an
+/// interval). Extra I/O turns do not defer the next idle tick.
+pub fn serve_with_turn(port: u16, options: http.ServeOptions, turn: |u64, bool| -> http.TickAction)
     needs { http.App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio }
     fails { std.sys.IoError, http.RouteConflict } {
     let router = http.compile_app()?
@@ -1000,13 +1017,13 @@ priv fn serve_fast(port: u16, options: http.ServeOptions, tick: |u64| -> http.Ti
                 .Some(_) => cur_ms >= next_tick_ms,
                 .None => true,
             }
-            if tick_due {
-                match tick(cur_ms) {
-                    .Stop => {
-                        if sig_fd is .Some(sfd) { std.sys.Poll.deregister_fd(mut r.poll, sfd) ?? () }
-                        srv_begin_drain(mut r, cur_ms, options.drain_ms)
-                    }
-                    .Continue => {
+            match turn(cur_ms, tick_due) {
+                .Stop => {
+                    if sig_fd is .Some(sfd) { std.sys.Poll.deregister_fd(mut r.poll, sfd) ?? () }
+                    srv_begin_drain(mut r, cur_ms, options.drain_ms)
+                }
+                .Continue => {
+                    if tick_due {
                         if eff_tick is .Some(iv) {
                             next_tick_ms = std.u64.saturating_add(cur_ms, iv)
                         }
