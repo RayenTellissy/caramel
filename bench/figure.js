@@ -108,7 +108,7 @@ function sheet(canvas, mark, height, title, caption, left, right, note, date) {
     }
   }
   const stacks = [
-    ["Caramel", "Blood"], ["NestJS", "Express"], ["Go", "net/http"], ["Rust", "Axum"]
+    ["Caramel", "Blood"], ["Rust", "Axum"], ["Go", "net/http"], ["NestJS", "Express"]
   ]
   return { ctx, label, bar, rect, stacks, fmt, orange, muted, paper, mono }
 }
@@ -119,21 +119,45 @@ function conditions(data) {
           data.errors + " errors"].join("    ·    ")
 }
 
-function drawFigure(canvas, data, mark, clients = 32, variants = false) {
+function drawComparison(canvas, data, mark) {
+  const {ctx, label, bar, stacks, fmt, orange, muted, paper} = sheet(
+    canvas, mark, 552, "Mixed HTTP traffic", "32 concurrent clients",
+    "60% item reads   ·   30% quotes   ·   10% carts", "Medians across " + data.rounds + " trials",
+    conditions(data), data.date)
+  const rows = data.rows.filter(row => row.case === "mixed" && row.clients === 32)
+  const max = Math.max(...rows.map(row => row.rps))
+  label("Server", 34, 158, 19, muted, 500)
+  label("Requests per second", 222, 158, 19, muted, 500)
+  label("p99 latency", 965, 158, 19, muted, 500, "right")
+  stacks.forEach(([name, adapter], i) => {
+    const row = rows.find(row => row.name === name)
+    const y = 206 + i * 78
+    const ink = i ? paper : orange
+    label(name, 34, y, 27, ink, 700)
+    label(adapter, 34, y + 22, 17, muted)
+    ctx.save()
+    ctx.translate(222, y - 4)
+    ctx.scale(1.5, 1.5)
+    bar(0, 0, 292, row.rps / max, i === 0, 16)
+    ctx.restore()
+    label(fmt(row.rps), 806, y + 17, 30, ink, 700, "right")
+    label(row.p99_ms.toFixed(3) + " ms", 965, y + 16, 22, ink, 500, "right")
+  })
+}
+
+function drawFigure(canvas, data, mark, clients = 32) {
   const {label, bar, stacks, fmt, orange, muted, paper, mono} = sheet(
-    canvas, mark, variants ? 777 : 552, "HTTP benchmark", clients === 1 ? "1 client" : clients + " concurrent clients",
+    canvas, mark, 552, "HTTP benchmark", clients === 1 ? "1 client" : clients + " concurrent clients",
     "Median requests per second", "p99 latency in milliseconds", conditions(data), data.date)
-  if (variants) stacks.push(["Managed", "Caramel"], ["Go (1 P)", "net/http"], ["Rust (1T)", "Axum"])
   const cases = [["get", "Read item"], ["post", "Single quote"], ["cart", "64-item cart"]]
-  const rows = data.rows.filter(row => row.clients === clients && stacks.some(([name]) => name === row.name)
-                                  && cases.some(([key]) => key === row.case))
+  const rows = data.rows.filter(row => row.clients === clients && cases.some(([key]) => key === row.case))
   const max = Math.max(...rows.map(row => row.rps))
   label("Server", 34, 155, 19, muted, 500)
   cases.forEach(([, title], i) => label(title, 230 + i * 254, 155, 19, muted, 500))
 
   stacks.forEach(([name, adapter], index) => {
     const y = 201 + index * 75 + (index ? 14 : 0)
-    const special = name === "Caramel" || name === "Managed"
+    const special = name === "Caramel"
     const ink = special ? orange : paper
     label(name, 34, y, 24, ink, 700)
     label(adapter, 34, y + 22, 16, muted)
@@ -152,7 +176,7 @@ function drawMixed(canvas, data, mark) {
     canvas, mark, 676, "Mixed traffic", "1 to 128 clients",
     "60% item reads   ·   30% quotes   ·   10% carts", "Medians by concurrent client count",
     conditions(data), data.date)
-  const colors = [orange, "#f392a3", "#78cdce", "#b8a4ff"]
+  const colors = [orange, "#b8a4ff", "#78cdce", "#f392a3"]
   const clients = [1, 8, 32, 128]
   const rows = data.rows.filter(row => row.case === "mixed")
   const series = stacks.map(([name]) => clients.map(n => rows.find(r => r.name === name && r.clients === n)))
@@ -269,4 +293,4 @@ function drawLatency(canvas, data, mark) {
   }
 }
 
-if (typeof module !== "undefined") module.exports = {sheet, drawFigure, drawMixed, drawCatalog, drawLatency}
+if (typeof module !== "undefined") module.exports = {drawComparison, drawFigure, drawMixed, drawCatalog, drawLatency}

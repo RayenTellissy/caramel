@@ -11,34 +11,30 @@ Caramel is an experimental HTTP API framework for [Blood 0.0.20](https://github.
 
 ## HTTP benchmarks
 
-[All framework results](bench/results.md) · [Before and after](bench/scale/changes.md) · [Method and reproduction](bench/README.md) · [Interactive chart](bench/results.html)
+[Full results](bench/results.md) · [Method and reproduction](bench/README.md) · [Interactive chart](bench/results.html)
 
-**Caramel served 195,900 mixed requests per second at 32 clients** on a 10-core Apple M5. It led the mix at 1, 8, 32 and 128 clients. Rust with Axum led the 32-client test that returns 10,000 JSON rows per request.
+**Caramel served 195,900 requests per second at 32 clients** on a mix of item reads, price quotes and 64-item carts. That’s 1.12× the throughput of Rust with Axum, 1.36× Go with net/http and 2.54× NestJS with Express.
 
-[![Mixed traffic throughput and p99 latency for Caramel, NestJS with Express, Go net/http and Rust with Axum](bench/mixed.png)](bench/results.md#mixed-traffic)
+[![Mixed requests per second at 32 clients — Caramel 195,900, Rust 175,020, Go 144,345 and NestJS 77,010](bench/comparison.png)](bench/results.md#mixed-traffic)
 
-### What changed in Caramel
-
-Compared with the December 23 build, Caramel served **290× as many authenticated reads** with 50,000 static credentials and **104× as many filtered reads** when two of a million tasks matched. Ordinary item reads showed no clear change.
-
-[![Caramel before and after indexing, by credential and task count](bench/scale/indexes.png)](bench/scale/changes.md)
+Caramel led mixed traffic at 1, 8, 32 and 128 clients. Rust led the 32-client test that returns 10,000 JSON rows per request.
 
 <details>
-<summary>Individual routes, tail latency, large JSON, uploads, deletes and activity delivery</summary>
+<summary>Explore concurrency, tail latency, individual routes and large JSON responses</summary>
 
-[![Reads, quotes and carts at 32 clients](bench/results.png)](bench/results.md#individual-routes)
+[![Mixed throughput and p99 latency at 1, 8, 32 and 128 clients](bench/mixed.png)](bench/results.md#mixed-traffic)
 
 [![Mixed workload latency percentiles at 32 and 128 clients](bench/latency.png)](bench/results.md#tail-latency)
 
-[![10,000-row catalogs at one and 32 clients](bench/catalog.png)](bench/results.md#10000-item-catalog)
+[![Reads, quotes and carts at 32 clients](bench/results.png)](bench/results.md#individual-routes)
 
-[![Caramel changes to uploads, task deletes and note activity](bench/scale/operations.png)](bench/scale/changes.md#elapsed-time)
+[![10,000-row catalogs at one and 32 clients](bench/catalog.png)](bench/results.md#10000-item-catalog)
 
 </details>
 
-These are five-run medians from one server process at a time on HTTP/1.1 loopback. The framework comparison excludes databases, TLS, authentication and external networks. The paired Caramel tests separately exercise local credentials, task storage and the SQLite notes service.
+These are five-run medians on a 10-core Apple M5, with one server process at a time over HTTP/1.1 loopback. The tests exclude databases, TLS, authentication and external networks.
 
-Run `make bench-verify` to check the contracts or `make bench` to repeat the cross-framework comparison.
+Run `make bench-verify` to check the contracts or `make bench` to repeat the comparison.
 
 ## Choose an API
 

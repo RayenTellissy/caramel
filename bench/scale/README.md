@@ -1,7 +1,5 @@
 # Caramel before and after
 
-This earlier study compares `a742dc6` and `33e62ca`. See the [new comparison from the December 23 baseline](changes.md) for task deletes, large JSON responses and the effects of the earlier storage change.
-
 [Main trials](results.csv) · [Clean-build trials](replication.csv) · [Run the comparison](#reproduce) · [HTTP benchmarks across frameworks](../README.md)
 
 **With 50,000 static credentials, Caramel served 299.8× as many authenticated reads per second.** The task API served 105.0× as many filtered reads per second when two of a million tasks matched. Both cases exceeded 100× in each of the five initial pairs. In [clean builds](#clean-build-checks), some task trials fell below 100×. The standard routes showed no clear improvement.

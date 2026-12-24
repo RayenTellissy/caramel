@@ -10,7 +10,8 @@ import statistics
 import subprocess
 
 HERE = pathlib.Path(__file__).resolve().parent
-SERVERS = ("Caramel", "NestJS", "Go", "Rust", "Managed", "Go (1 P)", "Rust (1T)")
+SERVERS = ("Caramel", "Rust", "Go", "NestJS")
+CONTROLS = ("Managed", "Go (1 P)", "Rust (1T)")
 ROUTES = {"get": "Read an item", "post": "Quote one item", "cart": "Total a 64-item cart"}
 STANDARD = [(key, n) for n in (32, 1) for key in ROUTES]
 MIXED = [("mixed", n) for n in (1, 8, 32, 128)]
@@ -46,25 +47,29 @@ def summarize(raw):
     for row in raw["trials"]:
         validate(row, meta["seconds"])
         groups[(row["server"], row["case"], row["clients"])].append(row)
-    expected = [(s, k, n) for k, n in STANDARD for s in SERVERS]
-    expected += [(s, k, n) for k, n in MIXED + CATALOG for s in SERVERS[:4]]
+    expected = [(s, k, n) for k, n in STANDARD + MIXED + CATALOG for s in SERVERS]
+    expected += [(s, k, n) for k, n in STANDARD for s in CONTROLS]
     if set(groups) != set(expected):
         raise ValueError("Missing or unexpected server, workload or concurrency level")
-    summary = []
+    summary, trials = [], []
     for name, case, clients in expected:
         rows = groups[(name, case, clients)]
         if sorted(r["round"] for r in rows) != list(range(1, meta["rounds"] + 1)):
             raise ValueError(f"Incomplete trials for {name} {case} {clients}")
+        # Validate the full capture, but count only the four servers in the comparison.
+        if name in CONTROLS:
+            continue
+        trials.extend(rows)
         medians = {k: statistics.median(r[k] for r in rows) for k in ("rps", "mean_ms", *PERCENTILES)}
         rates = [r["rps"] for r in rows]
         tails = [r["p99_ms"] for r in rows]
         summary.append(dict(name=name, case=case, clients=clients, **medians,
                             low=min(rates), high=max(rates), p99_low=min(tails), p99_high=max(tails)))
     return dict(rows=summary, cpu=meta["cpu"], rounds=meta["rounds"], duration=meta["seconds"],
-                date=meta["started"][:10], trials=len(raw["trials"]), warmup=meta["warmup"],
-                count=sum(r["success"] for r in raw["trials"]),
-                connections=sum(r["new_connections"] for r in raw["trials"]),
-                errors=sum(r["errors"] + r["warmup_errors"] for r in raw["trials"]))
+                date=meta["started"][:10], trials=len(trials), warmup=meta["warmup"],
+                count=sum(r["success"] for r in trials),
+                connections=sum(r["new_connections"] for r in trials),
+                errors=sum(r["errors"] + r["warmup_errors"] for r in trials))
 
 
 def markdown(data):
@@ -76,8 +81,8 @@ def markdown(data):
         f"Rates and latencies are medians of {data['rounds']} trials with {data['warmup']} s of warmup and "
         f"{data['duration']} s of measurement per trial. Ranges show the observed minimum and maximum. "
         "The mixed cycle has six reads, three quotes and one cart. Each catalog returns 275,001 JSON bytes.", "",
-        "[Method](README.md) · [Raw trials](results.json) · [Interactive chart](results.html) · "
-        "[Before and after](scale/changes.md)", "",
+        "[Method](README.md) · [Raw trials](results.json) · [Interactive chart](results.html)", "",
+        "![Caramel, Rust, Go and NestJS on mixed traffic at 32 concurrent clients](comparison.png)", "",
         "[Mixed traffic](#mixed-traffic) · [Tail latency](#tail-latency) · "
         "[Catalog](#10000-item-catalog) · [Individual routes](#individual-routes)", "",
     ]
@@ -113,7 +118,7 @@ def chart(data):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--images", action="store_true", help="render the PNGs and the paired report")
+    parser.add_argument("--images", action="store_true", help="render the five comparison charts")
     parser.add_argument("--check", action="store_true", help="check the recorded sources and reports without writing")
     args = parser.parse_args()
     raw = json.loads((HERE / "results.json").read_text())
@@ -122,12 +127,10 @@ if __name__ == "__main__":
         check_sources(raw["metadata"])
     reports = {"results.html": chart(data), "results.md": markdown(data)}
     if args.images:
-        from pairs import compare
-        paired, reports["scale/changes.md"] = compare(HERE / "scale/changes.csv", validate)
         cmd = ["node", str(HERE / "figures/render.cjs")]
         if args.check:
             cmd.append("--check")
-        subprocess.run(cmd, input=json.dumps(dict(http=data, paired=paired)), text=True, check=True)
+        subprocess.run(cmd, input=json.dumps(data), text=True, check=True)
     for filename, content in reports.items():
         path = HERE / filename
         if args.check:
