@@ -91,6 +91,21 @@ test "delivery is bounded per reactor tick and keeps creation order" {
     }
 }
 
+test "a drain clears a backlog across batches and yields once its budget is spent" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, SqlRepository } {
+        migrate()?
+        assert drain(0)? == 0
+        for i in 0..2100 {
+            let _ = Repository.insert_or_get("n$i", "Title")?
+        }
+        assert drain(0)? == 1024
+        assert drain(60_000_000_000)? == 1076
+        assert sql"SELECT count(*) FROM pending".scalar<i64>()? == 0
+        assert sql"SELECT count(*) FROM activity".scalar<i64>()? == 2100
+        assert Repository.events(0)?[0].note_id == 1
+    }
+}
+
 test "the cache bounds successful lookups, forwards writes and never caches misses" {
     let options = cache.Config { max_entries: 1, ttl_ns: 60_000_000_000 }
     provide { std.sys.Clock.Test, sql.sqlite.Memory, SqlRepository, Cached(options) } {

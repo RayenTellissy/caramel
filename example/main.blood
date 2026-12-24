@@ -39,7 +39,8 @@ pub service Tasks {
 
 priv struct Store {
     next_id: u64 = 1,
-    tasks: Map<u64, Task> = Map.new(),
+    // Ordered so that a delete costs the same at any size and the list keeps creation order.
+    tasks: std.OrderedMap<u64, Task> = std.OrderedMap.new(),
 }
 
 pub layer Memory: Tasks {
@@ -47,12 +48,16 @@ pub layer Memory: Tasks {
 
     fn list(done: Option<bool>) -> Vec<Task> {
         std.sync.Shared.with_mutex(store, { s =>
-            [task.clone() for task in s.tasks.values_view() if done.is_none() || done == .Some(task.done)]
+            let found: Vec<Task> = []
+            s.tasks.for_each { _id, task =>
+                if done.is_none() || done == .Some(task.done) { found.push(task.clone()) }
+            }
+            found
         })
     }
 
     fn get(id: u64) -> Task fails { std.NotFound } {
-        let result = std.sync.Shared.with_mutex(store, { s => s.tasks.lookup(id) })
+        let result = std.sync.Shared.with_mutex(store, { s => s.tasks.get_cloned(id) })
         result ?? fail std.NotFound {}
     }
 
@@ -72,22 +77,16 @@ pub layer Memory: Tasks {
 
     fn update(id: u64, input: Progress) -> Task fails { std.NotFound } {
         let result: Option<Task> = std.sync.Shared.with_mutex(store, { mut s =>
-            if s.tasks.index_of_opt(id) is .Some(idx) {
-                let updated: Option<Task> = .None
-                s.tasks.with_value_mut(idx, { mut task =>
-                    task.done = input.done
-                    updated = .Some(task.clone())
-                })
-                updated
-            } else {
-                .None
-            }
+            let .Some(task) = s.tasks.get_cloned(id) else { return .None }
+            task.done = input.done
+            s.tasks.insert(id, task.clone())
+            .Some(task)
         })
         result ?? fail std.NotFound {}
     }
 
     fn remove(id: u64) -> () fails { std.NotFound } {
-        let removed = std.sync.Shared.with_mutex(store, { mut s => s.tasks.shift_remove(id) })
+        let removed = std.sync.Shared.with_mutex(store, { mut s => s.tasks.remove(id) })
         if removed.is_none() { fail std.NotFound {} }
     }
 }

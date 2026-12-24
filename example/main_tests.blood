@@ -91,3 +91,19 @@ test "the task API trims titles, rejects long titles and does not reuse deleted 
         assert http.call_req(http.TestReq.get("/v1/tasks/1")).status == 404
     }
 }
+
+test "deletes and updates keep the list in creation order" {
+    provide { Memory, Tasks.App, caramel.App(config()), http.Call.Loopback } {
+        let client = Tasks.Client { base: "http://local" }
+        for i in 1..9u64 { let _ = client.create(NewTask { title: "Task $i" })? }
+        for id in [1u64, 4, 5, 8] { client.remove(id)? }
+        assert client.update(3, Progress { done: true })?.done
+        let added = client.create(NewTask { title: "Task 9" })?
+        assert added.body.id == 9
+        assert [task.id for task in client.list(.None)?] == [2u64, 3, 6, 7, 9]
+        assert [task.id for task in client.list(.Some(true))?] == [3u64]
+        let missing = http.call_req(http.TestReq.patch("/v1/tasks/4").json(Progress { done: true }))
+        assert missing.status == 404
+        assert http.call_req(http.TestReq.delete("/v1/tasks/4")).status == 404
+    }
+}

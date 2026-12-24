@@ -1,5 +1,8 @@
 namespace serviceapp
 
+/// Reactor time per one-second tick that activity delivery may use before yielding to requests.
+priv const DELIVERY_BUDGET_NS: u64 = 20_000_000
+
 pub struct InvalidSettings { pub field: str }
 
 priv fn safe_key(value: str, min_size: u64, max_size: u64) -> bool {
@@ -67,7 +70,7 @@ pub fn main() fails { InvalidSettings, cache.Error, sql.Error, std.sys.IoError, 
             migrate()?
             let options = http.ServeOptions { max_conns: 256, tick_ms: .Some(1000), drain_ms: 5000 }
             caramel.serve_with_tick(port, options, { _ =>
-                if (try publish()).is_err() { std.sys.Stdio.eprintln("Activity delivery failed. Retrying next tick.") }
+                if (try drain(DELIVERY_BUDGET_NS)).is_err() { std.sys.Stdio.eprintln("Activity delivery failed. Retrying next tick.") }
                 .Continue
             })?
         }

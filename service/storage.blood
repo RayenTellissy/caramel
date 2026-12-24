@@ -48,10 +48,26 @@ pub layer SqlRepository: Repository needs { sql.Db } {
 }
 
 /// Process a bounded batch in a single transaction. A failure leaves every event pending.
-pub fn publish() -> i64 needs { sql.Db } fails { sql.Error } {
+pub fn publish(limit: i64 = 32) -> i64 needs { sql.Db } fails { sql.Error } {
     if sql"SELECT count(*) FROM (SELECT note_id FROM pending LIMIT 1)".scalar<i64>()? == 0 { return 0 }
     sql.tx_write(|mut tx: sql.Tx| -> i64 {
-        let _ = tx.exec(sql"INSERT INTO activity(note_id, action) SELECT note_id, 'created' FROM pending ORDER BY note_id LIMIT 32")?
-        tx.exec(sql"DELETE FROM pending WHERE note_id IN (SELECT note_id FROM pending ORDER BY note_id LIMIT 32)")?
+        // Find the batch's last ID once. Repeating the limit as a subquery makes the delete scan the whole backlog.
+        let last = tx.scalar<i64>(sql"SELECT coalesce(max(note_id), 0) FROM (SELECT note_id FROM pending ORDER BY note_id LIMIT $limit)")?
+        let _ = tx.exec(sql"INSERT INTO activity(note_id, action) SELECT note_id, 'created' FROM pending WHERE note_id <= $last ORDER BY note_id")?
+        tx.exec(sql"DELETE FROM pending WHERE note_id <= $last")?
     })?
+}
+
+priv const DRAIN_BATCH: i64 = 1024
+
+/// Publish batches until nothing is pending or the budget is spent. The clock is checked between
+/// transactions, so a call can overrun by one batch. Batches committed before a failure stay published.
+pub fn drain(budget_ns: u64) -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let begin = std.sys.Clock.now()
+    let total: i64 = 0
+    loop {
+        let moved = publish(DRAIN_BATCH)?
+        total += moved
+        if moved < DRAIN_BATCH || std.u64.saturating_sub(std.sys.Clock.now(), begin) >= budget_ns { return total }
+    }
 }
