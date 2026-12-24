@@ -37,10 +37,54 @@ pub service Tasks {
     fn remove(id: u64) -> () fails { std.NotFound }
 }
 
+// Pack consecutive IDs into words. Empty words disappear on deletion, so the
+// index stays proportional to live tasks even when IDs grow past large gaps.
+priv struct TaskIds {
+    words: Map<u64, std.BitSet64> = Map.new(),
+    count: u64 = 0,
+}
+
+priv fn TaskIds.add(mut ids: TaskIds, id: u64) {
+    let word = ids.words.ensure_default(id / 64)
+    ids.words.with_value_mut(word, { mut bits => let _ = bits.set(id % 64) })
+    ids.count += 1
+}
+
+priv fn TaskIds.remove(mut ids: TaskIds, id: u64) {
+    let word = id / 64
+    let .Some(bits) = ids.words.lookup(word) else { return }
+    if !bits.clear(id % 64) { return }
+    if bits.is_empty() { let _ = ids.words.remove(word) } else { ids.words.insert(word, bits) }
+    ids.count -= 1
+}
+
 priv struct Store {
     next_id: u64 = 1,
     // Ordered so that a delete costs the same at any size and the list keeps creation order.
     tasks: std.OrderedMap<u64, Task> = std.OrderedMap.new(),
+    open: TaskIds = TaskIds {},
+    completed: TaskIds = TaskIds {},
+}
+
+priv fn filtered(s: Store, ids: TaskIds, done: bool) -> Vec<Task> {
+    let found: Vec<Task> = Vec.with_capacity(ids.count)
+    // IDs increase in creation order. Only sort words containing matches.
+    // For dense results a sequential pass avoids sorting and random lookups.
+    if ids.count <= s.tasks.len() / 64 {
+        let sorted = ids.words.keys()
+        sorted.sort_u64()
+        for word in sorted {
+            let .Some(bits) = ids.words.lookup(word) else { continue }
+            bits.for_each_set { bit =>
+                if s.tasks.get_cloned(word * 64 + bit) is .Some(task) { found.push(task) }
+            }
+        }
+    } else {
+        s.tasks.for_each { _id, task =>
+            if task.done == done { found.push(task.clone()) }
+        }
+    }
+    found
 }
 
 pub layer Memory: Tasks {
@@ -48,11 +92,11 @@ pub layer Memory: Tasks {
 
     fn list(done: Option<bool>) -> Vec<Task> {
         std.sync.Shared.with_mutex(store, { s =>
-            let found: Vec<Task> = []
-            s.tasks.for_each { _id, task =>
-                if done.is_none() || done == .Some(task.done) { found.push(task.clone()) }
+            match done {
+                .None => s.tasks.values()
+                .Some(true) => filtered(s, s.completed, true)
+                .Some(false) => filtered(s, s.open, false)
             }
-            found
         })
     }
 
@@ -69,6 +113,7 @@ pub layer Memory: Tasks {
             let task = Task { id: s.next_id, title: title.clone(), done: false }
             s.next_id += 1
             s.tasks.insert(task.id, task.clone())
+            s.open.add(task.id)
             task
         })
         let path = Tasks.Url {}.get(created.id)
@@ -78,6 +123,14 @@ pub layer Memory: Tasks {
     fn update(id: u64, input: Progress) -> Task fails { std.NotFound } {
         let result: Option<Task> = std.sync.Shared.with_mutex(store, { mut s =>
             let .Some(task) = s.tasks.get_cloned(id) else { return .None }
+            if task.done == input.done { return .Some(task) }
+            if input.done {
+                s.open.remove(id)
+                s.completed.add(id)
+            } else {
+                s.completed.remove(id)
+                s.open.add(id)
+            }
             task.done = input.done
             s.tasks.insert(id, task.clone())
             .Some(task)
@@ -86,8 +139,12 @@ pub layer Memory: Tasks {
     }
 
     fn remove(id: u64) -> () fails { std.NotFound } {
-        let removed = std.sync.Shared.with_mutex(store, { mut s => s.tasks.remove(id) })
-        if removed.is_none() { fail std.NotFound {} }
+        let removed = std.sync.Shared.with_mutex(store, { mut s =>
+            let .Some(task) = s.tasks.remove(id) else { return false }
+            if task.done { s.completed.remove(id) } else { s.open.remove(id) }
+            true
+        })
+        if !removed { fail std.NotFound {} }
     }
 }
 

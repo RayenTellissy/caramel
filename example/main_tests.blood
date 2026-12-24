@@ -107,3 +107,45 @@ test "deletes and updates keep the list in creation order" {
         assert http.call_req(http.TestReq.delete("/v1/tasks/4")).status == 404
     }
 }
+
+test "selective lists stay in creation order as tasks change state and disappear" {
+    provide { Memory } {
+        for i in 1..=256u64 { let _ = Tasks.create(NewTask { title: "Task $i" })? }
+        assert Tasks.list(.Some(true)).is_empty()
+        for id in [251u64, 18, 194, 2, 18] {
+            let _ = Tasks.update(id, Progress { done: true })?
+        }
+        let _ = Tasks.update(18, Progress { done: false })?
+        Tasks.remove(194)?
+        Tasks.remove(72)?
+        assert [t.id for t in Tasks.list(.Some(true))] == [2u64, 251]
+        assert Tasks.list(.Some(false)).len() == 252
+
+        for id in 1..=256u64 {
+            if id == 72 || id == 194 { continue }
+            let _ = Tasks.update(id, Progress { done: true })?
+        }
+        assert Tasks.list(.Some(false)).is_empty()
+        for id in [8u64, 4, 8, 1] { let _ = Tasks.update(id, Progress { done: false })? }
+        let _ = Tasks.create(NewTask { title: "Last" })?
+        Tasks.remove(4)?
+        assert [t.id for t in Tasks.list(.Some(false))] == [1u64, 8, 257]
+        let all = Tasks.list(.None)
+        assert all.len() == 254
+        assert Tasks.list(.Some(true)) == [t.clone() for t in all if t.done]
+    }
+}
+
+test "selective lists cross word boundaries and discard emptied words" {
+    provide { Memory } {
+        for i in 1..=512u64 { let _ = Tasks.create(NewTask { title: "Task $i" })? }
+        for id in [128u64, 64, 63, 512, 127, 65] {
+            let _ = Tasks.update(id, Progress { done: true })?
+        }
+        assert [t.id for t in Tasks.list(.Some(true))] == [63u64, 64, 65, 127, 128, 512]
+        for id in [127u64, 65, 64] { Tasks.remove(id)? }
+        let _ = Tasks.update(128, Progress { done: false })?
+        assert [t.id for t in Tasks.list(.Some(true))] == [63u64, 512]
+        assert Tasks.list(.Some(false)).len() == 507
+    }
+}
