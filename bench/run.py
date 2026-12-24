@@ -15,6 +15,9 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
+PRIMARY = ("Caramel", "NestJS", "Go", "Rust")
+STANDARD = [(n, w) for n in (1, 32) for w in ("get", "post", "cart")]
+EXTENDED = [(n, "mixed") for n in (1, 8, 32, 128)] + [(n, "catalog") for n in (1, 32)]
 RUST = "bench/rust/target/release/bench-rust"
 servers = {
     "Caramel": (["bin/bench-caramel"], {"CARAMEL_MANAGED": "0"}),
@@ -60,6 +63,8 @@ def verify(name, port):
     for url, body, status, expected in [
         ("/v1/items/42?active=true", None, 200, {"id": 42, "active": True}),
         ("/v1/items/17?active=false", None, 200, {"id": 17, "active": False}),
+        ("/v1/catalog/17", None, 200, [{"id": i, "active": i % 2 == 0} for i in range(17, 10017)]),
+        ("/v1/catalog/1000001", None, 422, None),
         ("/v1/items/x?active=true", None, 404, None),
         ("/v1/items/42?active=nope", None, 400, None),
         ("/v1/quotes", '{"quantity":3,"unit_price":125}', 200, {"total": 375}),
@@ -75,7 +80,7 @@ def verify(name, port):
             r = c.getresponse()
             raw = r.read()
             if r.status != status or (expected and (json.loads(raw) != expected or r.headers.get_content_type() != "application/json")):
-                raise RuntimeError((url, body, r.status, raw))
+                raise RuntimeError((url, body, r.status, raw[:200]))
 
 
 def output(*args):
@@ -102,7 +107,8 @@ def metadata(args):
                 node=output("node", "--version"), go=output(os.environ.get("GO", "go"), "version"),
                 nest=json.loads(pathlib.Path("bench/nest/node_modules/@nestjs/core/package.json").read_text())["version"],
                 express=json.loads(pathlib.Path("bench/nest/node_modules/express/package.json").read_text())["version"],
-                rounds=args.rounds, seconds=args.seconds, warmup=args.warmup, clients=[1, 32],
+                rounds=args.rounds, seconds=args.seconds, warmup=args.warmup, clients=[1, 8, 32, 128],
+                revision=output("git", "rev-parse", "HEAD") if pathlib.Path(".git").exists() else None,
                 sha256={str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(files)})
 
 
@@ -126,14 +132,16 @@ def run():
     report = {"metadata": metadata(args), "trials": []}
     tmp = args.output.with_suffix(".partial")
     for trial in range(args.rounds):
-        cases = [(c, w) for c in report["metadata"]["clients"] for w in ("get", "post", "cart")]
         order = (trial * 3) % len(names)
         for name in names[order:] + names[:order]:
+            cases = STANDARD + EXTENDED if name in PRIMARY else STANDARD
             with serve(name) as (port, _):
                 for clients, case in (reversed(cases) if trial % 2 else cases):
                     stats = json.loads(output("bin/bench-load", "-port", str(port),
                                               "-clients", str(clients), "-case", case,
                                               "-warmup", f"{args.warmup}s", "-duration", f"{args.seconds}s"))
+                    if stats["new_connections"]:
+                        raise RuntimeError(f"{name} reconnected during measurement")
                     report["trials"].append(dict(round=trial + 1, server=name, clients=clients, case=case, **stats))
                     print(f"{trial+1} {name:10} {clients:2} {case:4} {stats['rps']:8,.0f} req/s p99 {stats['p99_ms']:.3f} ms", flush=True)
                     tmp.write_text(json.dumps(report, indent=2) + "\n")

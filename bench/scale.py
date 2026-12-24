@@ -23,7 +23,7 @@ CASES = [(prefix + name, 0, clients) for prefix in ("", "managed-")
     ("upload", 4_096, 1), ("upload", 65_536, 1), ("upload", 1_048_576, 1),
 ]
 COLUMNS = ("round", "build", "case", "size", "clients", "success", "errors", "warmup_errors",
-           "new_connections", "seconds", "rps", "mean_ms", "p50_ms", "p95_ms", "p99_ms",
+           "new_connections", "seconds", "rps", "mean_ms", "p50_ms", "p95_ms", "p99_ms", "p999_ms",
            "offset_ms", "post_ms", "last_empty_ms", "visible_ms", "polls")
 
 

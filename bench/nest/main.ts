@@ -31,6 +31,17 @@ class BenchController {
     return { id, active }
   }
 
+  @Get('catalog/:start')
+  catalog(@Param('start', ParseIntPipe) start: number) {
+    if (start < 0 || start > 1_000_000) throw new UnprocessableEntityException()
+    const items = new Array(10_000)
+    for (let i = 0; i < items.length; i++) {
+      const id = start + i
+      items[i] = { id, active: id % 2 === 0 }
+    }
+    return items
+  }
+
   @Post('quotes')
   @HttpCode(200)
   quote(@Headers('content-type') type: string, @Body() input: Order) {

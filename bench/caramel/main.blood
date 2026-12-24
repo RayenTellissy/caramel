@@ -24,6 +24,9 @@ pub service Bench {
     @http.get(path: "/items/{id}")
     fn item(id: i64, active: bool) -> Item
 
+    @http.get(path: "/catalog/{start}")
+    fn catalog(start: i64) -> Vec<Item> fails { http.Answered }
+
     @http.post(path: "/quotes", status: 200, max_body: 4096)
     @http.body(input)
     fn quote(input: Order) -> Quote fails { http.Answered }
@@ -41,6 +44,16 @@ priv fn subtotal(input: Order) -> i64 fails { http.Answered } {
 
 pub layer Controller: Bench {
     fn item(id: i64, active: bool) -> Item { Item { id, active } }
+
+    fn catalog(start: i64) -> Vec<Item> fails { http.Answered } {
+        caramel.require(start >= 0 && start <= 1_000_000, "start", "Out of range.")?
+        let items: Vec<Item> = Vec.with_capacity(10_000)
+        for i in 0i64..10_000i64 {
+            let id = start + i
+            items.push(Item { id, active: id % 2 == 0 })
+        }
+        items
+    }
 
     fn quote(input: Order) -> Quote fails { http.Answered } {
         Quote { total: subtotal(input)? }

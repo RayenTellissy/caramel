@@ -28,10 +28,15 @@ type result struct {
 	first       string
 }
 
+type exchange struct {
+	request, expected []byte
+}
+
 type worker struct {
 	address  string
-	request  []byte
-	expected []byte
+	sequence []exchange
+	index    int
+	buffer   []byte
 	conn     net.Conn
 	reader   *bufio.Reader
 }
@@ -55,18 +60,24 @@ func (w *worker) one() error {
 	if err := w.conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
 		return err
 	}
-	if _, err := w.conn.Write(w.request); err != nil {
+	x := &w.sequence[w.index]
+	w.index++
+	if w.index == len(w.sequence) {
+		w.index = 0
+	}
+	if _, err := w.conn.Write(x.request); err != nil {
 		return err
 	}
 	resp, err := http.ReadResponse(w.reader, nil)
 	if err != nil {
 		return err
 	}
-	var buf [128]byte
-	n, err := io.ReadFull(resp.Body, buf[:])
+	buf := w.buffer[:len(x.expected)+1]
+	n, err := io.ReadFull(resp.Body, buf)
 	resp.Body.Close()
-	if err != io.ErrUnexpectedEOF || resp.StatusCode != 200 || !bytes.Equal(buf[:n], w.expected) || !strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
-		return fmt.Errorf("unexpected response %s %q (%v)", resp.Status, buf[:n], err)
+	media, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
+	if err != io.ErrUnexpectedEOF || resp.StatusCode != 200 || !bytes.Equal(buf[:n], x.expected) || media != "application/json" {
+		return fmt.Errorf("unexpected response %s %q (%v)", resp.Status, buf[:min(n, 128)], err)
 	}
 	if resp.Close {
 		w.close()
@@ -74,38 +85,42 @@ func (w *worker) one() error {
 	return nil
 }
 
-func main() {
-	port := flag.Int("port", 0, "loopback server port")
-	clients := flag.Int("clients", 32, "concurrent requests")
-	workload := flag.String("case", "get", "get, post, cart, auth, tasks or upload")
-	size := flag.Int("size", 0, "number of credentials, seeded tasks or upload bytes")
-	warm := flag.Duration("warmup", time.Second, "untimed warmup")
-	duration := flag.Duration("duration", 3*time.Second, "measurement time")
-	flag.Parse()
-	if *port < 1 || *port > 65535 || *clients < 1 || *duration <= 0 || *warm < 0 {
-		panic("invalid settings")
-	}
-	address := fmt.Sprintf("127.0.0.1:%d", *port)
+// Assemble inputs and independently compute expected bytes before timing.
+func prepare(address, workload string, size, credential int) exchange {
 	head, expected := "GET /v1/items/42?active=true HTTP/1.1\r\n", `{"id":42,"active":true}`
 	body := ""
 	contentType := "application/json"
-	switch *workload {
+	switch workload {
 	case "get":
+	case "catalog":
+		head = "GET /v1/catalog/10000 HTTP/1.1\r\n"
+		var items strings.Builder
+		items.WriteByte('[')
+		for id := 10000; id < 20000; id++ {
+			if id > 10000 {
+				items.WriteByte(',')
+			}
+			fmt.Fprintf(&items, `{"id":%d,"active":%t}`, id, id%2 == 0)
+		}
+		items.WriteByte(']')
+		expected = items.String()
 	case "auth":
-		if *size < 1 {
+		if size < 1 {
 			panic("auth needs at least one credential")
 		}
+		token := sha256.Sum256([]byte(fmt.Sprint(credential)))
+		head += fmt.Sprintf("Authorization: Bearer %x\r\n", token)
 	case "tasks":
-		if *size < 2 {
+		if size < 2 {
 			panic("the task fixture needs at least two records")
 		}
 		head = "GET /v1/tasks?done=true HTTP/1.1\r\n"
-		expected = fmt.Sprintf(`[{"id":1,"title":"task","done":true},{"id":%d,"title":"task","done":true}]`, *size)
+		expected = fmt.Sprintf(`[{"id":1,"title":"task","done":true},{"id":%d,"title":"task","done":true}]`, size)
 	case "upload":
-		if *size < 1 || *size > 1<<20 {
+		if size < 1 || size > 1<<20 {
 			panic("upload size must be between 1 byte and 1 MiB")
 		}
-		data := make([]byte, *size)
+		data := make([]byte, size)
 		for i := range data {
 			data[i] = byte(i)
 		}
@@ -132,18 +147,43 @@ func main() {
 		head += fmt.Sprintf("Content-Type: %s\r\nContent-Length: %d\r\n", contentType, len(body))
 	}
 	tail := "Host: " + address + "\r\nConnection: keep-alive\r\n\r\n" + body
-	wire := []byte(head + tail)
+	return exchange{[]byte(head + tail), []byte(expected)}
+}
+
+func main() {
+	port := flag.Int("port", 0, "loopback server port")
+	clients := flag.Int("clients", 32, "concurrent requests")
+	workload := flag.String("case", "get", "get, post, cart, mixed, catalog, auth, tasks or upload")
+	size := flag.Int("size", 0, "number of credentials, seeded tasks or upload bytes")
+	warm := flag.Duration("warmup", time.Second, "untimed warmup")
+	duration := flag.Duration("duration", 3*time.Second, "measurement time")
+	flag.Parse()
+	if *port < 1 || *port > 65535 || *clients < 1 || *duration <= 0 || *warm < 0 {
+		panic("invalid settings")
+	}
+	address := fmt.Sprintf("127.0.0.1:%d", *port)
+	names := []string{*workload}
+	if *workload == "mixed" {
+		names = []string{"get", "post", "get", "get", "cart", "get", "post", "get", "get", "post"}
+	}
+	sequence := make([]exchange, len(names))
+	longest := 0
+	for i, name := range names {
+		sequence[i] = prepare(address, name, *size, 0)
+		longest = max(longest, len(sequence[i].expected))
+	}
 	workers := make([]worker, *clients)
 	for i := range workers {
-		request := wire
+		w := &workers[i]
+		w.address = address
+		w.index = i % len(sequence)
+		w.sequence = sequence
 		if *workload == "auth" {
-			// Spread clients across the table and prepare their credentials before timing.
 			id := i * *size / *clients
-			token := sha256.Sum256([]byte(fmt.Sprint(id)))
-			request = []byte(head + fmt.Sprintf("Authorization: Bearer %x\r\n", token) + tail)
+			w.sequence = []exchange{prepare(address, "auth", *size, id)}
 		}
-		workers[i] = worker{address: address, request: request, expected: []byte(expected)}
-		defer workers[i].close()
+		w.buffer = make([]byte, longest+1)
+		defer w.close()
 	}
 	run := func(d time.Duration, timed bool) (result, float64) {
 		parts := make([]result, len(workers))
@@ -211,7 +251,7 @@ func main() {
 	json.NewEncoder(os.Stdout).Encode(map[string]any{
 		"success": n, "errors": r.failures, "warmup_errors": before.failures, "new_connections": r.connections,
 		"mean_ms": float64(totalNS) / float64(n) / 1e6,
-		"seconds": seconds, "rps": float64(n) / seconds, "p50_ms": ms(.50), "p95_ms": ms(.95), "p99_ms": ms(.99),
+		"seconds": seconds, "rps": float64(n) / seconds, "p50_ms": ms(.50), "p95_ms": ms(.95), "p99_ms": ms(.99), "p999_ms": ms(.999),
 	})
 	if before.failures+r.failures > 0 {
 		fmt.Fprintln(os.Stderr, before.first, r.first)

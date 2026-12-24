@@ -46,6 +46,19 @@ async fn item(
     }))
 }
 
+async fn catalog(Path(start): Path<i64>) -> Result<Json<Vec<Item>>, StatusCode> {
+    if !(0..=1_000_000).contains(&start) {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let items = (start..start + 10_000)
+        .map(|id| Item {
+            id,
+            active: id % 2 == 0,
+        })
+        .collect();
+    Ok(Json(items))
+}
+
 fn subtotal(order: Order) -> Result<i64, StatusCode> {
     let valid = 1..=1_000_000;
     if !valid.contains(&order.quantity) || !valid.contains(&order.unit_price) {
@@ -80,6 +93,7 @@ fn main() -> std::io::Result<()> {
     runtime.enable_all().build()?.block_on(async {
         let app = Router::new()
             .route("/v1/items/{id}", get(item))
+            .route("/v1/catalog/{start}", get(catalog))
             .route("/v1/quotes", post(quote))
             .route("/v1/carts", post(cart))
             .layer(DefaultBodyLimit::max(4096));

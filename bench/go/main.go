@@ -50,6 +50,20 @@ func item(w http.ResponseWriter, r *http.Request) {
 	respond(w, Item{id, active == "true"})
 }
 
+func catalog(w http.ResponseWriter, r *http.Request) {
+	start, err := strconv.ParseInt(r.PathValue("start"), 10, 64)
+	if err != nil || start < 0 || start > 1_000_000 {
+		w.WriteHeader(422)
+		return
+	}
+	items := make([]Item, 10_000)
+	for i := range items {
+		id := start + int64(i)
+		items[i] = Item{id, id%2 == 0}
+	}
+	respond(w, items)
+}
+
 func decode(w http.ResponseWriter, r *http.Request, input any) bool {
 	contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || contentType != "application/json" {
@@ -109,6 +123,7 @@ func cart(w http.ResponseWriter, r *http.Request) {
 func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/items/{id}", item)
+	mux.HandleFunc("GET /v1/catalog/{start}", catalog)
 	mux.HandleFunc("POST /v1/quotes", quote)
 	mux.HandleFunc("POST /v1/carts", cart)
 	port := os.Getenv("PORT")
