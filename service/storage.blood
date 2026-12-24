@@ -20,7 +20,16 @@ pub fn migrate() needs { sql.Db } fails { sql.Error } {
     ])?
 }
 
-pub layer SqlRepository: Repository needs { sql.Db } {
+/// Coalesce commits from the same reactor turn. SQLite remains the durable queue.
+pub service DeliverySignal {
+    fn take() -> bool
+}
+
+pub layer SqlRepository: Repository, DeliverySignal needs { sql.Db } {
+    let queued: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+
+    fn take() -> bool { queued.swap(false, .Relaxed) }
+
     fn page(after: i64, size: i64) -> Vec<Note> fails { sql.Error } {
         sql"SELECT id, reference, title FROM notes WHERE id > $after ORDER BY id LIMIT $size".query_as<Note>()?
     }
@@ -30,16 +39,18 @@ pub layer SqlRepository: Repository needs { sql.Db } {
     }
 
     fn insert_or_get(reference: str, title: str) -> Note fails { sql.Error } {
-        sql.tx_write(|mut tx: sql.Tx| -> Note {
+        let (result, created) = sql.tx_write(|mut tx: sql.Tx| -> (Note, bool) {
             let prior = tx.query_opt<Note>(sql"SELECT id, reference, title FROM notes WHERE reference = $reference")?
             if prior is .Some(row) {
-                row
+                (row, false)
             } else {
                 let note = tx.returning_one<Note>(sql"INSERT INTO notes(reference, title) VALUES($reference, $title) RETURNING id, reference, title")?
                 let _ = tx.exec(sql"INSERT INTO pending(note_id) VALUES(${note.id})")?
-                note
+                (note, true)
             }
         })?
+        if created { queued.store(true, .Relaxed) }
+        result
     }
 
     fn events(after: i64) -> Vec<Activity> fails { sql.Error } {

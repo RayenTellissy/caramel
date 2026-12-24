@@ -66,6 +66,7 @@ test "an enqueue failure rolls back the note and a failed delivery can be retrie
         migrate()?
         sql.exec_script("DROP TABLE pending")?
         assert (try Repository.insert_or_get("lost", "X")).is_err()
+        assert !DeliverySignal.take()
         assert Repository.page(0, 10)?.is_empty()
         sql.exec_script("CREATE TABLE pending (note_id INTEGER PRIMARY KEY)")?
         let note = Repository.insert_or_get("ok", "Y")?
@@ -159,5 +160,48 @@ test "the managed limiter refills on the monotonic clock independently of wall t
         assert http.call_req(http.TestReq.get("/v1/notes")).status == 429
         std.sys.Clock.Test.advance(std.time.nanos(1))
         assert http.call_req(http.TestReq.get("/v1/notes")).status == 200
+    }
+}
+
+test "the reactor publishes new commits together and keeps a periodic sweep for recovery" {
+    provide { std.sys.Clock.Test, sql.sqlite.Memory, SqlRepository } {
+        migrate()?
+        let remaining = DELIVERY_BUDGET_NS
+        let first = Repository.insert_or_get("a", "One")?
+        let second = Repository.insert_or_get("b", "Two")?
+        assert Repository.events(0)?.is_empty()
+        deliver(mut remaining, false)?
+        assert [e.note_id for e in Repository.events(0)?] == [first.id, second.id]
+        assert !DeliverySignal.take()
+        assert Repository.insert_or_get("a", "One")? == first
+        assert !DeliverySignal.take()
+
+        // No in-process signal survives a restart. The timer still finds the durable row.
+        let third = Repository.insert_or_get("c", "Three")?
+        assert DeliverySignal.take()
+        deliver(mut remaining, false)?
+        assert Repository.events(second.id)?.is_empty()
+        deliver(mut remaining, true)?
+        assert Repository.events(second.id)?[0].note_id == third.id
+    }
+}
+
+test "delivery backs off on failure and the same budget covers all turns in a second" {
+    provide { std.sys.Clock.Test, sql.sqlite.Memory, SqlRepository } {
+        migrate()?
+        let remaining = 0u64
+        let note = Repository.insert_or_get("a", "One")?
+        deliver(mut remaining, false)?
+        assert Repository.events(0)?.is_empty()
+        let _ = sql"INSERT INTO activity(note_id, action) VALUES(${note.id}, 'conflict')".exec()?
+        assert (try deliver(mut remaining, true)).is_err()
+        assert remaining == 0
+        let _ = sql"DELETE FROM activity".exec()?
+        let _ = Repository.insert_or_get("b", "Two")?
+        deliver(mut remaining, false)?
+        assert Repository.events(0)?.is_empty()
+        deliver(mut remaining, true)?
+        assert Repository.events(0)?.len() == 2
+        assert remaining == DELIVERY_BUDGET_NS
     }
 }

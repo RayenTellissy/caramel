@@ -1,7 +1,18 @@
 namespace serviceapp
 
-/// Reactor time per one-second tick that activity delivery may use before yielding to requests.
+/// One budget per second, shared by early deliveries and the recovery sweep.
 priv const DELIVERY_BUDGET_NS: u64 = 20_000_000
+
+priv fn deliver(mut remaining: u64, periodic: bool) needs { sql.Db, DeliverySignal, std.sys.Clock } fails { sql.Error } {
+    if periodic { remaining = DELIVERY_BUDGET_NS }
+    if remaining == 0 || (!DeliverySignal.take() && !periodic) { return }
+    let begin = std.sys.Clock.now()
+    // On failure leave the budget exhausted so a busy server retries only on the next tick.
+    let budget = remaining
+    remaining = 0
+    let _ = drain(budget)?
+    remaining = std.u64.saturating_sub(budget, std.u64.saturating_sub(std.sys.Clock.now(), begin))
+}
 
 pub struct InvalidSettings { pub field: str }
 
@@ -69,8 +80,9 @@ pub fn main() fails { InvalidSettings, cache.Error, sql.Error, std.sys.IoError, 
                   caramel.Managed(config(), caramel.Operations {}) } {
             migrate()?
             let options = http.ServeOptions { max_conns: 256, tick_ms: .Some(1000), drain_ms: 5000 }
-            caramel.serve_with_tick(port, options, { _ =>
-                if (try drain(DELIVERY_BUDGET_NS)).is_err() { std.sys.Stdio.eprintln("Activity delivery failed. Retrying next tick.") }
+            let remaining = DELIVERY_BUDGET_NS
+            caramel.serve_with_turn(port, options, { _, periodic =>
+                if (try deliver(mut remaining, periodic)).is_err() { std.sys.Stdio.eprintln("Activity delivery failed. Retrying next tick.") }
                 .Continue
             })?
         }

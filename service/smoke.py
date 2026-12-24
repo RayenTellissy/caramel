@@ -8,6 +8,7 @@ import pathlib
 import re
 import secrets
 import selectors
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -76,10 +77,15 @@ def main():
             with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
                 results = list(pool.map(lambda _: request(port, "/v1/notes", 201, payload=PAYLOAD), range(12)))
             assert all(row == dict(PAYLOAD, id=1) for row in results)
+            assert request(port, "/v1/activity") == [{"note_id": 1, "action": "created"}]
             request(port, "/v1/notes", 409, payload=dict(PAYLOAD, title="changed"))
             request(port, "/metrics", 403, token=READER)
             assert b"caramel_requests_total " in request(port, "/metrics")
             assert request(port, "/openapi.json")["security"] == [{"bearerAuth": []}]
+        # Reproduce a shutdown between the note commit and the delivery turn.
+        with contextlib.closing(sqlite3.connect(path)) as db, db:
+            db.execute("DELETE FROM activity WHERE note_id = 1")
+            db.execute("INSERT INTO pending(note_id) VALUES(1)")
         with start(path) as port:
             assert request(port, "/v1/notes/1", token=READER)["title"] == TITLE
             assert not request(port, "/v1/notes/1", token=READER, method="HEAD")
