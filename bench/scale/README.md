@@ -1,10 +1,10 @@
 # Caramel before and after
 
-[All paired trials](results.csv) · [Run the comparison](#reproduce) · [HTTP benchmarks across frameworks](../README.md)
+[Main trials](results.csv) · [Clean-build trials](replication.csv) · [Run the comparison](#reproduce) · [HTTP benchmarks across frameworks](../README.md)
 
-**With 50,000 static credentials, Caramel served 299.8× as many authenticated reads per second.** The task API served 105.0× as many filtered reads per second when two of a million tasks matched. Both cases exceeded 100× in every pair of trials. The standard routes showed no clear improvement.
+**With 50,000 static credentials, Caramel served 299.8× as many authenticated reads per second.** The task API served 105.0× as many filtered reads per second when two of a million tasks matched. Both cases exceeded 100× in each of the five initial pairs. In [clean builds](#clean-build-checks), some task trials fell below 100×. The standard routes showed no clear improvement.
 
-The driver verified **50,108,469 timed responses** in 220 throughput trials, with zero measured or warmup errors and zero reconnects during measurement. Each cell gives the median of five trials and the full range. Factors use unrounded medians.
+The driver verified **50,108,469 timed responses** in 220 throughput trials, with zero measured or warmup errors and zero reconnects during measurement. The main tables give the median of five trials and the full range. Factors use unrounded medians.
 
 ## Throughput as the workload grows
 
@@ -50,6 +50,33 @@ The [standard cases](../README.md#requests) read an item, quote a price or total
 | Managed GET, 32 | 197,661 (191,488–201,894) | 198,066 (189,319–204,219) | 1.00× |
 | Managed POST, 32 | 196,987 (185,634–204,215) | 195,107 (187,710–202,641) | 0.99× |
 | Managed CART, 32 | 181,722 (172,656–184,535) | 177,594 (167,831–182,931) | 0.98× |
+
+## Clean-build checks
+
+Both revisions were rebuilt in fresh directories and measured on AC power. Across ten pairs with alternating build order, the 50,000-credential case reached **284.2×** and the million-task case reached **104.4×**. All ten credential pairs and seven of the ten task pairs exceeded 100×. Individual task pairs across both clean-build runs ranged from 92.2× to 110.9×.
+
+The two-credential case was 4.8% slower in the first repeat. The difference narrowed to 0.7% when the run order alternated. The ranges overlapped in both runs. The single-note activity entry was visible on the first read in all five new-build checks.
+
+<details>
+<summary>Clean-build medians, ranges and run order</summary>
+
+The [additional trials](replication.csv) include 29,960,233 more timed responses with zero errors or measured reconnects. Values are requests per second except for activity, where smaller times are better. The factor measures the improvement in each case.
+
+| Pairs | Workload | Before | After | Factor |
+| ---: | --- | ---: | ---: | ---: |
+| 5 | 2 credentials | 186,227 (178,511–190,955) | 177,236 (172,750–182,591) | 0.95× |
+| 5 | 50,000 credentials | 649 (644–673) | 183,544 (180,817–190,393) | 282.91× |
+| 5 | 2 matches in 1,000,000 tasks | 1,871 (1,844–2,041) | 188,233 (180,912–198,998) | 100.62× |
+| 5 | 1 MiB upload | 1,437 (1,432–1,439) | 1,879 (1,854–1,886) | 1.31× |
+| 5 | Activity visibility (ms) | 524.01 (108.70–934.63) | 0.62 (0.56–2.31) | 842.46× |
+| 10 | 2 credentials | 180,837 (178,033–186,815) | 179,534 (172,988–187,824) | 0.99× |
+| 10 | Core GET | 193,467 (186,822–202,356) | 190,001 (184,886–198,113) | 0.98× |
+| 10 | 50,000 credentials | 654 (633–673) | 185,784 (175,834–199,934) | 284.18× |
+| 10 | 2 matches in 1,000,000 tasks | 1,825 (1,788–1,973) | 190,555 (181,362–201,120) | 104.42× |
+
+The five-pair series (`rebuild`) ran the original build first, as in the main comparison. The two ten-pair series used the same `measure` function and 32 clients. The `small` series measured two credentials and a core GET. The `large` series measured 50,000 credentials and a million tasks. Both ten-pair series started with the new build, swapped build order every round and swapped workload order every two rounds. The CSV preserves execution order.
+
+</details>
 
 ## How to read the results
 
