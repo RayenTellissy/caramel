@@ -2,23 +2,25 @@
 
 [All results and latency percentiles](results.md) · [Raw trials and source hashes](results.json) · [Interactive chart](results.html) · [Resource samples](resources.csv)
 
+For the effects of Caramel changes on authenticated reads, task lists, uploads and activity delivery, see the [paired release measurements](scale/README.md).
+
 [![Throughput and p99 latency at 32 concurrent clients for Caramel, NestJS, Go and Rust](results.png)](results.md)
 
 ## What the runs showed
 
-**Caramel had the highest median throughput of the four primary configurations in all six tests.** On this Apple M5, the five-run throughput ranges for Caramel and each of the other three primary configurations stayed separate. The driver verified 41,029,245 timed responses with zero errors and no reconnects during measurement.
+**Caramel had the highest median throughput of the four primary configurations in all six tests.** On this Apple M5, the five-run throughput ranges for Caramel and each of the other three primary configurations stayed separate. The driver verified 40,686,816 timed responses with zero errors and no reconnects during measurement.
 
 | At 32 clients | Caramel req/s | Relative to NestJS | Relative to Go | Relative to Rust |
 | --- | ---: | ---: | ---: | ---: |
-| Read an item | 203,374 | 2.36× | 1.28× | 1.15× |
-| Quote one item | 204,548 | 2.52× | 1.30× | 1.18× |
-| Total a cart | 185,622 | 3.05× | 1.72× | 1.14× |
+| Read an item | 204,616 | 2.46× | 1.29× | 1.17× |
+| Quote one item | 206,056 | 2.60× | 1.30× | 1.18× |
+| Total a cart | 185,785 | 3.13× | 1.75× | 1.16× |
 
 These ratios divide the median Caramel rate by the median for the same workload and client count. The [full tables](results.md) include all seven configurations and the spread across runs.
 
-- **Larger requests changed the gap.** Switching from one quote to a cart reduced throughput by 9% for Caramel, 7% for Rust, 25% for NestJS and 31% for Go at 32 clients. With one client, the cart rates were 56,971, 33,978, 27,778 and 29,942 req/s respectively.
-- **The best latency depended on the runtime settings.** Single-threaded Rust had lower median p99s than Caramel on the 32-client read and quote tests, at 0.333 and 0.316 ms versus 0.347 and 0.344 ms. On carts, multithreaded Rust handled 162,261 req/s compared with 86,304 on one thread.
-- **The cost of Managed remains uncertain.** At 32 clients its median throughput was within 2% of Caramel’s core on every workload. The ranges overlapped, and one Managed cart run dropped to 147,286 req/s. All five runs are included.
+- **Larger requests changed the gap.** Switching from one quote to a cart reduced throughput by 10% for Caramel, 8% for Rust, 25% for NestJS and 33% for Go at 32 clients. With one client, the cart rates were 60,479, 34,193, 29,583 and 29,843 req/s respectively.
+- **Caramel had the lowest median p99 latency at 32 clients.** It measured 0.338 ms for reads, 0.335 ms for quotes and 0.374 ms for carts. Runtime settings also affected throughput. On carts, multithreaded Rust handled 160,436 req/s compared with 86,269 on one thread.
+- **Managed throughput varied.** At 32 clients its median was 3.6% below Caramel’s core on reads, 9.2% below on quotes and 6.9% below on carts. The five-run ranges overlapped on all three workloads.
 
 ## Reading the comparison
 
@@ -28,7 +30,7 @@ The [tables](results.md) also show one client, the managed Caramel API and two r
 
 ### Test environment
 
-Measured on 23 December 2026 on an Apple M5 with 10 cores, 24 GiB RAM and macOS 26.6 on AC power. The machine also ran desktop applications. The server and workload order varied between rounds to spread the effect of background work. The rates describe these builds and this machine. They do not predict production capacity or the speed of a language in general.
+Measured on 24 December 2026 on an Apple M5 with 10 cores, 24 GiB RAM and macOS 26.6 on AC power. The machine also ran desktop applications. The server and workload order varied between rounds to spread the effect of background work. The rates describe these builds and this machine. They do not predict production capacity or the speed of a language in general.
 
 | Component | Version |
 | --- | --- |
@@ -72,13 +74,13 @@ The [runner](run.py) checks alternate successful inputs, invalid path and query 
 
 ## Where the time went
 
-At 32 clients, the product of request rate and mean latency in seconds was between 31.97 and 32.00 for every trial. This agrees with 32 clients keeping one request in flight each. The median Caramel cart rate corresponds to about 382 MB/s of JSON request bodies on loopback.
+At 32 clients, the product of request rate and mean latency in seconds ranged from 31.98 to 31.99, rounded to two decimal places. This agrees with 32 clients keeping one request in flight each. The median Caramel cart rate corresponds to about 383 MB/s of JSON request bodies on loopback.
 
-Socket I/O dominated the Caramel samples. In separate one-second macOS stack profiles at 32 clients, `read` and `__sendto` accounted for 421 of 459 main-thread samples on reads and 336 of 465 on carts. The [reactor](../caramel/server.blood) reads each request, calls the handler and sends the response on the same thread. These counts include time waiting in system calls. They cannot isolate the cost of the router.
+Socket I/O dominated the Caramel samples. In separate one-second macOS stack profiles at 32 clients, `read` and `__sendto` accounted for 756 of 880 main-thread samples on reads and 650 of 884 on carts. The [reactor](../caramel/server.blood) reads each request, calls the handler and sends the response on the same thread. These counts include time waiting in system calls. They cannot isolate the cost of the router.
 
-The [CPU and memory samples](resources.csv) were collected separately from the timed trials. On reads, Caramel and NestJS each used about 0.9 CPU cores, Go used 4.3 and Rust used 2.3. The Go driver itself used up to 4.3 cores. The server and client share the machine, so the results include scheduler and load-generator costs. The maximum rate of each server in isolation remains unknown.
+The [CPU and memory samples](resources.csv) were collected separately from the timed trials. On reads, Caramel used about 0.9 CPU cores, NestJS used 1.0, Go used 4.3 and Rust used 3.2. The Go driver itself used up to 4.1 cores. The server and client share the machine, so the results include scheduler and load-generator costs. The maximum rate of each server in isolation remains unknown.
 
-The resource measurements are individual snapshots. Background compilation was active during part of this diagnostic pass. Treat the CPU values as approximate and resident memory as a point-in-time reading. On macOS, run `python3 bench/resources.py` after building to sample each configuration at 32 clients. The script divides the change in process CPU time by elapsed time over a two-second interval, then records the server’s resident memory in MiB.
+The resource measurements are individual snapshots. Treat the CPU values as approximate and resident memory as a point-in-time reading. On macOS, run `python3 bench/resources.py` after building to sample each configuration at 32 clients. The script divides the change in process CPU time by elapsed time over a two-second interval, then records the server’s resident memory in MiB.
 
 ## Reproduce
 
@@ -91,7 +93,7 @@ make bench
 python3 bench/report.py --check
 ```
 
-`make bench-verify` builds all four implementations and checks all seven configurations without timing. `make bench` also runs the measurements and writes the HTML and Markdown reports. Allow about eleven minutes after compilation. The runner replaces the raw results only after every trial succeeds. An interrupted run leaves a partial file.
+`make bench-verify` builds all four implementations, checks all seven configurations and exercises authenticated requests, binary uploads and pipelined task responses without timing. `make bench` runs the cross-framework measurements and writes the HTML and Markdown reports. Allow about eleven minutes after compilation. The runner replaces the raw results only after every trial succeeds. An interrupted run leaves a partial file.
 
 The check verifies the recorded source hashes, trial coverage, rates, latency ordering and consistency with the concurrency limit. It also checks that the generated reports match the raw data. To update the README image, open the generated [HTML file](results.html) locally and select **Save 32-client comparison as PNG**. Save it as [results.png](results.png). The image and resource samples are separate from the report check.
 
