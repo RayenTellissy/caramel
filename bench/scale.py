@@ -16,12 +16,14 @@ import zlib
 from run import output, serve, servers, verify
 
 STANDARD = ("get", "post", "cart")
-CASES = [(prefix + name, 0, clients) for prefix in ("", "managed-")
-         for clients in (1, 32) for name in STANDARD] + [
+SIZES = [
     ("auth", 2, 32), ("auth", 1_000, 32), ("auth", 10_000, 32), ("auth", 50_000, 32),
     ("tasks", 1_000, 32), ("tasks", 100_000, 32), ("tasks", 1_000_000, 32),
     ("upload", 4_096, 1), ("upload", 65_536, 1), ("upload", 1_048_576, 1),
 ]
+CASES = [(prefix + name, 0, clients) for prefix in ("", "managed-")
+         for clients in (1, 32) for name in STANDARD] + SIZES
+CHANGES = [("get", 0, 32), ("catalog", 0, 1)] + SIZES + [("delete", 1_000, 1), ("delete", 100_000, 1)]
 COLUMNS = ("round", "build", "case", "size", "clients", "success", "errors", "warmup_errors",
            "new_connections", "seconds", "rps", "mean_ms", "p50_ms", "p95_ms", "p99_ms", "p999_ms",
            "offset_ms", "post_ms", "last_empty_ms", "visible_ms", "polls")
@@ -121,22 +123,47 @@ def verify_pipeline(port, count):
         check_wire(stream, b"200 OK", items[0])
 
 
+def delete_batch(port, count):
+    # A time-based run would change the store size differently for each build.
+    warm, batch = 8, 128
+    with connection(port) as c:
+        for i in range(1, warm + batch + 1):
+            if i == warm + 1:
+                begin = time.perf_counter()
+            c.request("DELETE", f"/v1/tasks/{i}")
+            with c.getresponse() as r:
+                if r.status != 204 or r.read() or r.will_close:
+                    raise RuntimeError(f"Incorrect delete for task {i}")
+        seconds = time.perf_counter() - begin
+        for i in range(warm + 1, warm + batch + 1):
+            request(c, "GET", f"/v1/tasks/{i}", 404)
+        first = warm + batch + 1
+        if request(c, "GET", f"/v1/tasks/{first}", 200) != dict(id=first, title="task", done=False):
+            raise RuntimeError("Incorrect task after deletions")
+        if request(c, "GET", "/v1/tasks?done=true", 200) != [dict(id=count, title="task", done=True)]:
+            raise RuntimeError("Incorrect filter after deletions")
+    return dict(case="delete", size=count, clients=1, success=batch, seconds=seconds, errors=0,
+                mean_ms=1000 * seconds / batch)
+
+
 def measure(directory, case, size, clients, args):
     workload = case.removeprefix("managed-")
-    if workload in STANDARD:
+    if workload in STANDARD or workload == "catalog":
         managed = case != workload
         servers[case] = ([directory / "bench-caramel"], {"CARAMEL_MANAGED": "1" if managed else "0"})
-    elif case == "tasks":
+    elif case in ("tasks", "delete"):
         servers[case] = ([directory / "tasks"], {})
     else:
         servers[case] = ([directory / "bench-scale"], {"CARAMEL_CREDENTIALS": str(size if case == "auth" else 0)})
     with serve(case) as (port, _):
-        if workload in STANDARD:
+        if workload in STANDARD or workload == "catalog":
             verify("Managed" if managed else "Caramel", port)
         elif case == "auth":
             verify_auth(port, size)
-        elif case == "tasks":
+        elif case in ("tasks", "delete"):
             seed_tasks(port, size)
+            if case == "delete":
+                return delete_batch(port, size)
             if args.verify:
                 verify_pipeline(port, size)
         else:
@@ -188,6 +215,7 @@ def activity(directory, offset):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=Path, help="directory with the original release binaries")
+    parser.add_argument("--changes", action="store_true", help="pair targeted workloads, including catalog and deletes")
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--seconds", type=float, default=2)
     parser.add_argument("--warmup", type=float, default=1)
@@ -199,21 +227,24 @@ def main():
         measure(Path("bin"), "auth", 1000, 1, args)
         measure(Path("bin"), "upload", 65536, 1, args)
         measure(Path("bin"), "tasks", 50000, 1, args)
-        print("Authenticated reads, uploads and pipelined task responses passed contract checks")
+        measure(Path("bin"), "delete", 1000, 1, args)
+        print("Authenticated reads, uploads, pipelined task responses and deletes passed contract checks")
         return
     builds = [("after", Path("bin"))]
     if args.baseline:
         builds.insert(0, ("before", args.baseline))
     writer = csv.DictWriter(sys.stdout, COLUMNS, lineterminator="\n")
     writer.writeheader()
+    cases = CHANGES if args.changes else CASES
     for trial in range(args.rounds):
-        for case, size, clients in (reversed(CASES) if trial % 2 else CASES):
-            for name, directory in builds:
+        order = builds[::-1] if args.changes and trial % 2 else builds
+        for case, size, clients in (reversed(cases) if trial % 2 else cases):
+            for name, directory in order:
                 row = measure(directory, case, size, clients, args)
                 writer.writerow(dict(round=trial + 1, build=name, **row))
                 sys.stdout.flush()
         # Spread independent writes across the original one-second delivery interval.
-        for name, directory in builds:
+        for name, directory in order:
             row = activity(directory, (trial + 0.5) / args.rounds)
             writer.writerow(dict(round=trial + 1, build=name, **row))
             sys.stdout.flush()

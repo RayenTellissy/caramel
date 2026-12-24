@@ -45,9 +45,8 @@ function caramelBar(ctx, x, y, width, drip) {
   ctx.restore()
 }
 
-// The README and the interactive report use the same 32-client snapshot.
-function drawFigure(canvas, data, mark) {
-  const width = 1000, height = 552
+function sheet(canvas, mark, height, title, caption, left, right, note, date) {
+  const width = 1000
   canvas.width = width * 2
   canvas.height = height * 2
   const ctx = canvas.getContext("2d")
@@ -66,12 +65,6 @@ function drawFigure(canvas, data, mark) {
     ctx.fillRect(x, y, w, h)
   }
 
-  const stacks = [
-    ["Caramel", "Blood"], ["NestJS", "Express"], ["Go", "net/http"], ["Rust", "Axum"]
-  ]
-  const cases = [["get", "Read item"], ["post", "Single quote"], ["cart", "64-item cart"]]
-  const rows = data.rows.filter(row => row.clients === 32 && stacks.some(([name]) => name === row.name))
-  const max = Math.max(...rows.map(row => row.rps))
   const fmt = n => Math.round(n).toLocaleString("en-US")
 
   const background = ctx.createLinearGradient(0, 0, width, height)
@@ -90,17 +83,58 @@ function drawFigure(canvas, data, mark) {
   ctx.drawImage(mark, 29, 15, 60, 60)
   label("Caramel", 99, 58, 38, paper, 800, "left", 'Fraunces, Georgia, serif')
   rect(280, 33, 1, 25, "#876454")
-  label("HTTP benchmark", 303, 53, 21, paper, 500)
-  label("32 concurrent clients", 965, 53, 21, orange, 600, "right")
-  label("Median requests per second", 34, 99, 19, paper, 500)
-  label("p99 latency in milliseconds", 965, 99, 19, muted, 400, "right")
+  label(title, 303, 53, 21, paper, 500)
+  label(caption, 965, 53, 21, orange, 600, "right")
+  label(left, 34, 99, 19, paper, 500)
+  label(right, 965, 99, 19, muted, 400, "right")
   rect(34, 119, 932, 1, "#5c4135")
+  rect(34, height - 64, 932, 1, "#5c4135")
+  label(note, 34, height - 25, 17, muted, 500)
+  label(date, 965, height - 25, 16, muted, 400, "right", mono)
+
+  function bar(x, y, width, ratio, caramel, drip = 15) {
+    ctx.fillStyle = "#432f2b"
+    ctx.beginPath()
+    ctx.roundRect(x, y, width, 16, 8)
+    ctx.fill()
+    const length = width * ratio
+    if (caramel) {
+      caramelBar(ctx, x, y, length, drip)
+    } else {
+      ctx.fillStyle = "#bba89e"
+      ctx.beginPath()
+      ctx.roundRect(x, y, length, 16, 8)
+      ctx.fill()
+    }
+  }
+  const stacks = [
+    ["Caramel", "Blood"], ["NestJS", "Express"], ["Go", "net/http"], ["Rust", "Axum"]
+  ]
+  return { ctx, label, bar, rect, stacks, fmt, orange, muted, paper, mono }
+}
+
+function conditions(data) {
+  const trials = data.rounds === 1 ? "trial" : "trials"
+  return [data.cpu, "HTTP/1.1 loopback", data.rounds + " " + trials + " × " + data.duration + " s",
+          data.errors + " errors"].join("    ·    ")
+}
+
+function drawFigure(canvas, data, mark, clients = 32, variants = false) {
+  const {label, bar, stacks, fmt, orange, muted, paper, mono} = sheet(
+    canvas, mark, variants ? 777 : 552, "HTTP benchmark", clients === 1 ? "1 client" : clients + " concurrent clients",
+    "Median requests per second", "p99 latency in milliseconds", conditions(data), data.date)
+  if (variants) stacks.push(["Managed", "Caramel"], ["Go (1 P)", "net/http"], ["Rust (1T)", "Axum"])
+  const cases = [["get", "Read item"], ["post", "Single quote"], ["cart", "64-item cart"]]
+  const rows = data.rows.filter(row => row.clients === clients && stacks.some(([name]) => name === row.name)
+                                  && cases.some(([key]) => key === row.case))
+  const max = Math.max(...rows.map(row => row.rps))
   label("Server", 34, 155, 19, muted, 500)
   cases.forEach(([, title], i) => label(title, 230 + i * 254, 155, 19, muted, 500))
 
   stacks.forEach(([name, adapter], index) => {
     const y = 201 + index * 75 + (index ? 14 : 0)
-    const ink = index === 0 ? orange : paper
+    const special = name === "Caramel" || name === "Managed"
+    const ink = special ? orange : paper
     label(name, 34, y, 24, ink, 700)
     label(adapter, 34, y + 22, 16, muted)
     cases.forEach(([key], i) => {
@@ -108,24 +142,131 @@ function drawFigure(canvas, data, mark) {
       const x = 230 + i * 254
       label(fmt(row.rps), x, y, 25, ink, 700)
       label(row.p99_ms.toFixed(3) + " ms", x + 228, y, 16, muted, 400, "right", mono)
-      const length = 228 * row.rps / max
-      ctx.fillStyle = "#432f2b"
-      ctx.beginPath()
-      ctx.roundRect(x, y + 10, 228, 16, 8)
-      ctx.fill()
-      if (index === 0) {
-        caramelBar(ctx, x, y + 10, length, [16, 21, 14][i])
-      } else {
-        ctx.fillStyle = "#bba89e"
-        ctx.beginPath()
-        ctx.roundRect(x, y + 10, length, 16, 8)
-        ctx.fill()
-      }
+      bar(x, y + 10, 228, row.rps / max, special, [16, 21, 14][i])
     })
   })
-
-  rect(34, 488, 932, 1, "#5c4135")
-  label([data.cpu, "HTTP/1.1 loopback", data.rounds + " trials × " + data.duration + " s",
-         fmt(data.errors) + " errors"].join("    ·    "), 34, 527, 18, muted, 500)
-  label(data.date, 965, 527, 16, muted, 400, "right", mono)
 }
+
+function drawMixed(canvas, data, mark) {
+  const {ctx, label, rect, stacks, fmt, orange, muted, paper} = sheet(
+    canvas, mark, 676, "Mixed traffic", "1 to 128 clients",
+    "60% item reads   ·   30% quotes   ·   10% carts", "Medians by concurrent client count",
+    conditions(data), data.date)
+  const colors = [orange, "#f392a3", "#78cdce", "#b8a4ff"]
+  const clients = [1, 8, 32, 128]
+  const rows = data.rows.filter(row => row.case === "mixed")
+  const series = stacks.map(([name]) => clients.map(n => rows.find(r => r.name === name && r.clients === n)))
+
+  function panel(x, metric, title, unit) {
+    const peak = Math.max(...rows.map(row => row[metric]))
+    const step = metric === "rps" ? Math.ceil(peak / 40000) * 10000 : Math.ceil(peak / 2) / 2
+    const px = i => x + 49 + 125 * i
+    const py = value => 342 - 160 * value / (4 * step)
+    label(title, x, 155, 21, paper, 700)
+    label(unit, x + 431, 155, 16, muted, 400, "right")
+    for (let i = 0; i <= 4; i++) {
+      const tick = i * step
+      label(metric === "rps" && i ? tick / 1000 + "k" : String(tick),
+            x + 39, py(tick) + 5, 14, muted, 400, "right")
+      rect(px(0), py(tick), 375, 1, "#513931")
+    }
+    clients.forEach((n, i) => label(String(n), px(i), 369, 16, muted, 500, "center"))
+    series.forEach((values, s) => {
+      ctx.strokeStyle = colors[s]
+      ctx.lineWidth = s ? 2.5 : 4
+      ctx.beginPath()
+      values.forEach((row, i) => ctx.lineTo(px(i), py(row[metric])))
+      ctx.stroke()
+      values.forEach((row, i) => {
+        ctx.fillStyle = colors[s]
+        ctx.beginPath()
+        ctx.arc(px(i), py(row[metric]), s ? 4 : 5, 0, Math.PI * 2)
+        ctx.fill()
+      })
+    })
+  }
+
+  panel(34, "rps", "Throughput", "requests / second")
+  panel(527, "p99_ms", "p99 latency", "milliseconds")
+  rect(34, 391, 932, 1, "#5c4135")
+  label("Server", 34, 426, 17, muted)
+  clients.forEach((n, i) => label(n + (n === 1 ? " client" : " clients"), 343 + 207 * i, 426, 17, muted, 500, "right"))
+  stacks.forEach(([name], s) => {
+    const y = 465 + s * 40
+    rect(34, y - 10, 15, 5, colors[s])
+    label(name, 60, y, 19, colors[s], 700)
+    series[s].forEach((row, i) => {
+      const x = 343 + 207 * i
+      label(fmt(row.rps), x - 95, y, 19, s ? paper : orange, 600, "right")
+      label(row.p99_ms.toFixed(3) + " ms", x, y, 16, muted, 400, "right")
+    })
+  })
+}
+
+function drawCatalog(canvas, data, mark) {
+  const {label, bar, rect, stacks, fmt, orange, muted, paper} = sheet(
+    canvas, mark, 578, "Large JSON", "10,000 rows per request",
+    "275,001 verified bytes per response", "Bars share one throughput scale",
+    conditions(data), data.date)
+  const rows = data.rows.filter(row => row.case === "catalog")
+  const max = Math.max(...rows.map(row => row.rps))
+  label("Server", 34, 170, 19, muted, 500)
+  for (const [i, clients] of [1, 32].entries()) {
+    const x = 215 + 394 * i
+    label(clients === 1 ? "1 client" : "32 clients", x, 155, 21, paper, 700)
+    label("Req/s", x, 184, 16, muted)
+    label("MiB/s", x + 196, 184, 16, muted, 400, "right")
+    label("p99 latency", x + 357, 184, 16, muted, 400, "right")
+    stacks.forEach(([name, adapter], s) => {
+      const row = rows.find(row => row.name === name && row.clients === clients)
+      const y = 225 + 75 * s + (s ? 14 : 0)
+      const color = s ? paper : orange
+      if (!i) {
+        label(name, 34, y, 23, color, 650)
+        label(adapter, 34, y + 23, 16, muted)
+      }
+      label(fmt(row.rps), x, y, 23, color, 700)
+      label(fmt(275001 * row.rps / 1048576), x + 196, y, 20, color, 500, "right")
+      label(row.p99_ms.toFixed(3) + " ms", x + 357, y, 18, muted, 400, "right")
+      bar(x, y + 12, 357, row.rps / max, !s)
+    })
+  }
+  rect(590, 143, 1, 350, "#50362f")
+}
+
+function drawLatency(canvas, data, mark) {
+  const {ctx, label, rect, stacks, orange, muted, paper} = sheet(
+    canvas, mark, 758, "Tail latency", "Mixed traffic",
+    "Milliseconds per request    ·    Lower is better", "Lines span p50 to p99.9",
+    conditions(data), data.date)
+  for (const [j, clients] of [32, 128].entries()) {
+    const top = 159 + j * 280
+    const rows = data.rows.filter(row => row.case === "mixed" && row.clients === clients)
+    const limit = Math.ceil(Math.max(...rows.map(r => r.p999_ms)))
+    label(clients + " clients", 34, top, 21, orange, 700)
+    label("0", 208, top, 15, muted)
+    label(limit + " ms", 495, top, 15, muted, 400, "right")
+    const keys = ["p50_ms", "p95_ms", "p99_ms", "p999_ms"]
+    const headers = ["p50", "p95", "p99", "p99.9"]
+    headers.forEach((v, k) => label(v, 609 + k * 118, top, 17, muted, 500, "right"))
+    stacks.forEach(([name], s) => {
+      const row = rows.find(v => v.name === name)
+      const y = top + 52 + s * 53
+      const color = s ? paper : orange
+      const x = value => 208 + 287 * value / limit
+      label(name, 34, y, 20, color, 650)
+      rect(208, y - 8, 287, 2, "#503932")
+      rect(x(row.p50_ms), y - 9, x(row.p999_ms) - x(row.p50_ms), 4, s ? "#aa9385" : "#f37d26")
+      keys.forEach((key, k) => {
+        ctx.fillStyle = color
+        ctx.beginPath()
+        ctx.arc(x(row[key]), y - 7, k === 0 || k === 3 ? 5 : 3.2, 0, Math.PI * 2)
+        ctx.fill()
+        label(row[key].toFixed(3), 609 + k * 118, y, 19, color, k === 2 ? 700 : 400, "right")
+      })
+    })
+    if (!j) rect(34, 388, 932, 1, "#5c4135")
+  }
+}
+
+if (typeof module !== "undefined") module.exports = {sheet, drawFigure, drawMixed, drawCatalog, drawLatency}

@@ -17,5 +17,6 @@ bench/nest/dist/
 *.db-wal
 .env
 bench/results.partial
+bench/scale/changes.partial
 __pycache__/
 bench/rust/target/

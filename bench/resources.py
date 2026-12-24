@@ -4,7 +4,7 @@ import subprocess
 import sys
 import time
 
-from run import serve, servers
+from run import PRIMARY, serve, servers
 
 
 def snapshot(server, driver):
@@ -40,5 +40,8 @@ if __name__ == "__main__":
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["server", "case", "server_cpu_cores", "driver_cpu_cores", "server_rss_mib"])
     for name in servers:
-        for case in ("get", "post", "cart"):
+        cases = ["get", "post", "cart"]
+        if name in PRIMARY:
+            cases.extend(["mixed", "catalog"])
+        for case in cases:
             writer.writerow(measure(name, case))

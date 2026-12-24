@@ -1,5 +1,7 @@
 # Caramel before and after
 
+This earlier study compares `a742dc6` and `33e62ca`. See the [new comparison from the December 23 baseline](changes.md) for task deletes, large JSON responses and the effects of the earlier storage change.
+
 [Main trials](results.csv) · [Clean-build trials](replication.csv) · [Run the comparison](#reproduce) · [HTTP benchmarks across frameworks](../README.md)
 
 **With 50,000 static credentials, Caramel served 299.8× as many authenticated reads per second.** The task API served 105.0× as many filtered reads per second when two of a million tasks matched. Both cases exceeded 100× in each of the five initial pairs. In [clean builds](#clean-build-checks), some task trials fell below 100×. The standard routes showed no clear improvement.
@@ -108,7 +110,7 @@ The samples include kernel wait time. The server used about one core and the bus
 
 ## Reproduce
 
-From the repository root with Blood 0.0.20, Go and Python 3.9 or later on PATH, build both revisions. Only the workspace membership, build targets and benchmark fixture are copied into the old source tree. Its Caramel library, task API, notes service and standard benchmark server stay at the original revision. The runner uses one copy of the current driver for both builds.
+From the repository root with Blood 0.0.20, Go and Python 3.9 or later on PATH, build both revisions. The current runner checks the new catalog route as well, so copy both benchmark fixtures. The Caramel library, task API and notes service stay at the original revision. The runner uses one copy of the current driver for both builds.
 
 ```sh
 blood pkg fetch
@@ -120,6 +122,7 @@ git archive a742dc6 | tar -x -C "$original"
 cp Makefile workspace.blood "$original/"
 mkdir -p "$original/bench/scale"
 cp bench/scale/*.blood "$original/bench/scale/"
+cp bench/caramel/*.blood "$original/bench/caramel/"
 (cd "$original" && blood pkg fetch && make examples bench-caramel-build)
 
 python3 bench/scale.py --baseline "$original/bin" > comparison.csv

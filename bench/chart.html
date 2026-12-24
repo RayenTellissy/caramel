@@ -8,9 +8,9 @@
 *{box-sizing:border-box}
 body{margin:0;color:var(--foreground,#202329);font:14px/1.5 var(--font-sans,system-ui,sans-serif);font-variant-numeric:tabular-nums}
 main{max-width:780px;margin:auto}
-header,nav,.heading,.controls{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+header,nav,.heading,#routeOptions:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 header{margin-bottom:15px}
-.controls{gap:14px}
+#routeOptions:not([hidden]){justify-content:flex-start;gap:14px}
 label{font-size:12px;cursor:pointer;display:flex;align-items:center;gap:4px}
 #download{text-decoration:underline;text-underline-offset:3px;padding:8px 0}
 .extra{opacity:.83}
@@ -48,23 +48,30 @@ th:first-child,td:first-child{text-align:left}
 <main>
 <header>
 <h2><img id="mark" alt="Caramel" width="30" height="30" src="data:image/png;base64,/*MARK*/">HTTP throughput and p99 latency</h2>
-<div class="controls">
+<nav aria-label="Workload">
+<button data-view="mixed" aria-pressed="true">Mixed traffic</button>
+<button data-view="catalog" aria-pressed="false">Catalog</button>
+<button data-view="routes" aria-pressed="false">Single routes</button>
+</nav>
+</header>
+<div id="routeOptions" hidden>
 <label><input id="variants" type="checkbox">Include variants</label>
 <nav aria-label="Concurrent clients">
 <button data-n="1" aria-pressed="false">1 client</button>
 <button data-n="32" aria-pressed="true">32 clients</button>
 </nav>
 </div>
-</header>
+<p class="small" id="description"></p>
+
 <div id="plots" aria-live="polite"></div>
 <footer>
 <p id="method"></p>
 <p>Caramel on Blood, NestJS on Express, Go net/http and Rust with Axum. One process at a time on HTTP/1.1 loopback. Longer bars mean more verified responses per second. Lower p99 is better.</p>
 <p hidden id="extra">Managed adds Caramel’s public guard, limiter, counters and response headers. Go (1 P) uses GOMAXPROCS=1. Rust (1T) uses Tokio’s current-thread runtime.</p>
 <details><summary>Trial ranges and latency percentiles</summary><div class="scroll"><table>
-<thead><tr><th>Server</th><th>Req/s range</th><th>p50 ms</th><th>p95 ms</th><th>p99 ms</th></tr></thead>
+<thead><tr><th>Server</th><th>Req/s range</th><th>p50 ms</th><th>p95 ms</th><th>p99 ms</th><th>p99.9 ms</th></tr></thead>
 <tbody id="ranges"></tbody></table></div></details>
-<button id="download">Save 32-client comparison as PNG</button>
+<button id="download">Save chart as PNG</button>
 </footer>
 </main>
 <script>
@@ -88,22 +95,41 @@ const resizeBars = new ResizeObserver(entries=>{
     caramelBar(ctx,0,0,target.width/1.5,16);
   }
 });
-function draw(n){
+let view="mixed", clients=32;
+const panels={
+  mixed:[1,8,32,128].map(n=>["mixed",n,n===1?"1 client":n+" clients",""]),
+  catalog:[1,32].map(n=>["catalog",n,n===1?"1 client":n+" clients","GET /v1/catalog/10000"]),
+};
+const descriptions={
+  mixed:"Each client cycles through six reads, three quotes and one 64-item cart.",
+  catalog:"The server generates 10,000 rows per request. The client checks all 275,001 bytes.",
+  routes:"Each trial repeats one route at the selected concurrency.",
+};
+function draw(){
   resizeBars.disconnect();
-  for(const button of buttons)button.setAttribute("aria-pressed",Number(button.dataset.n)===n);
-  document.getElementById("extra").hidden=!toggle.checked;
-  const servers=toggle.checked ? [...primary,...variants] : primary;
-  const rows=data.rows.filter(r=>r.clients===n && servers.includes(r.name));
+  for(const button of buttons)button.setAttribute("aria-pressed",Number(button.dataset.n)===clients);
+  for(const button of document.querySelectorAll("[data-view]"))button.setAttribute("aria-pressed",button.dataset.view===view);
+  document.getElementById("description").textContent=descriptions[view];
+  document.getElementById("routeOptions").hidden=view!=="routes";
+  const expanded=toggle.checked && view==="routes";
+  document.getElementById("extra").hidden=!expanded;
+  const servers=expanded ? [...primary,...variants] : primary;
+  const groups=panels[view] || [
+    ["get",clients,"GET /v1/items/42","Path ID and Boolean query"],
+    ["post",clients,"POST /v1/quotes","Validate and price one item"],
+    ["cart",clients,"POST /v1/carts","Validate and total 64 items"],
+  ];
+  const rows=data.rows.filter(r=>servers.includes(r.name) && groups.some(([k,n])=>r.case===k && r.clients===n));
   const max=Math.max(...rows.map(r=>r.rps));
   plots.replaceChildren();
   ranges.replaceChildren();
-  for(const [key,title,desc] of [["get","GET /v1/items/42","Path ID and Boolean query"],["post","POST /v1/quotes","Validate and price one item"],["cart","POST /v1/carts","Validate and total 64 items"]]){
+  for(const [key,n,title,desc] of groups){
     const section=document.createElement("section");
     section.innerHTML=`<div class="heading"><h3>${title}</h3><span class="small">${desc}</span></div>
       <div class="row labels"><span>Server</span><span></span><span>Req/s</span><span>p99 ms</span></div>`;
-    ranges.insertAdjacentHTML("beforeend",`<tr><th colspan="5">${title}</th></tr>`);
+    ranges.insertAdjacentHTML("beforeend",`<tr><th colspan="6">${title}</th></tr>`);
     servers.forEach((name,i)=>{
-      const r=rows.find(x=>x.case===key&&x.name===name);
+      const r=rows.find(x=>x.case===key&&x.name===name&&x.clients===n);
       const width=100*r.rps/max;
       const bar=name==="Caramel" || name==="Managed"
         ? `<canvas class="syrup" style="width:${width}%"></canvas>`
@@ -111,25 +137,27 @@ function draw(n){
       section.insertAdjacentHTML("beforeend",`<div class="row ${i>=primary.length?"extra":""}"><span class="name">${name}</span>
         <div class="track" aria-hidden="true">${bar}</div>
         <span class="rate">${fmt(r.rps)}</span><span>${r.p99_ms.toFixed(3)}</span></div>`);
-      ranges.insertAdjacentHTML("beforeend",`<tr><td>${name}</td><td>${fmt(r.low)}–${fmt(r.high)}</td><td>${r.p50_ms.toFixed(3)}</td><td>${r.p95_ms.toFixed(3)}</td><td>${r.p99_ms.toFixed(3)}</td></tr>`);
+      ranges.insertAdjacentHTML("beforeend",`<tr><td>${name}</td><td>${fmt(r.low)}–${fmt(r.high)}</td><td>${r.p50_ms.toFixed(3)}</td><td>${r.p95_ms.toFixed(3)}</td><td>${r.p99_ms.toFixed(3)}</td><td>${r.p999_ms.toFixed(3)}</td></tr>`);
     });
     plots.appendChild(section);
   }
   plots.querySelectorAll(".syrup").forEach(canvas=>resizeBars.observe(canvas));
 }
 if(data){
-  document.getElementById("method").textContent=`${data.cpu} · Medians of ${data.rounds} trials lasting ${data.duration} s each. ${fmt(data.count)} timed responses across both client counts. ${fmt(data.errors)} errors including warmup.`;
-  for(const button of buttons)button.addEventListener("click",()=>draw(Number(button.dataset.n)));
-  toggle.addEventListener("change",()=>draw(Number(document.querySelector('[data-n][aria-pressed="true"]').dataset.n)));
+  document.getElementById("method").textContent=`${data.cpu} · Medians of ${data.rounds} trials lasting ${data.duration} s each. ${fmt(data.count)} verified responses across ${data.trials} trials. ${fmt(data.errors)} errors including warmup.`;
+  for(const button of buttons)button.addEventListener("click",()=>{clients=Number(button.dataset.n);draw()});
+  for(const button of document.querySelectorAll("[data-view]"))button.addEventListener("click",()=>{view=button.dataset.view;draw()});
+  toggle.addEventListener("change",draw);
   document.getElementById("download").addEventListener("click",()=>{
     const canvas=document.createElement("canvas");
-    drawFigure(canvas,data,document.getElementById("mark"));
+    const render={routes:drawFigure,mixed:drawMixed,catalog:drawCatalog}[view];
+    render(canvas,data,document.getElementById("mark"),clients,toggle.checked);
     const link=document.createElement("a");
     link.href=canvas.toDataURL("image/png");
-    link.download="results.png";
+    link.download=(view==="routes"?"routes-"+clients+(toggle.checked?"-variants":""):view)+".png";
     link.click();
   });
-  draw(32);
+  draw();
 }
 </script>
 </body>
