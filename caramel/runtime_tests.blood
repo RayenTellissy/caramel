@@ -117,3 +117,39 @@ test "overlapping role grants on the same route merge methods without over-grant
         assert http.call_req(http.TestReq.post("/items").bearer("write-fixture").body_json(r#"{"items":[]}"#)).status == 403
     }
 }
+
+test "large token sets verify the exact principal and reject unknown, ambiguous and out-of-bounds inputs" {
+    let keys = credentials()
+    for i in 0..64u64 {
+        keys.push(Credential { token: "fixture-$i", principal: Principal { subject: "user-$i", role: "reader" } })
+    }
+    let long = ""
+    for _ in 0..512u64 { long.push("x") }
+    let editor = Principal { subject: "w", role: "editor" }
+    keys.push(Credential { token: long.clone(), principal: editor.clone() })
+    keys.push(Credential { token: "$long!", principal: editor.clone() })
+    keys.push(Credential { token: "", principal: editor.clone() })
+    keys.push(Credential { token: "fixture-0", principal: editor.clone() })
+    keys.push(Credential { token: "write-fixture", principal: editor.clone() })
+    provide { StaticTokens(move keys) } {
+        assert Identity.verify("fixture-0").is_none()
+        assert Identity.verify("write-fixture").is_none()
+        assert Identity.verify("unknown").is_none()
+        assert Identity.verify("fixture-63 ").is_none()
+        assert Identity.verify("").is_none()
+        assert Identity.verify("$long!").is_none()
+        assert Identity.verify(long) == .Some(editor)
+        for i in 1..64u64 {
+            assert Identity.verify("fixture-$i") == .Some(Principal { subject: "user-$i", role: "reader" })
+        }
+    }
+}
+
+test "a repeated token fails closed in a small set" {
+    let keys = credentials()
+    keys.push(Credential { token: "read-fixture", principal: Principal { subject: "w", role: "editor" } })
+    provide { StaticTokens(move keys) } {
+        assert Identity.verify("read-fixture").is_none()
+        assert Identity.verify("write-fixture") == .Some(Principal { subject: "w", role: "editor" })
+    }
+}

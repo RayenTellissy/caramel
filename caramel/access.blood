@@ -28,10 +28,42 @@ pub struct Credential {
     pub principal: Principal,
 }
 
+priv const MAX_TOKEN_BYTES: u64 = 512
+// A direct scan avoids hashing and a table allocation for a handful of keys.
+priv const DIRECT_TOKEN_LIMIT: u64 = 4
+
+// This prefix selects a candidate, never authorizes one. Compare the full
+// token below, and fall back to the original scan for any shared bucket.
+priv fn token_bucket(token: str) -> u64 {
+    std.bytes.load_u64_le(std.crypto.sha256(token), 0)
+}
+
+priv fn index_tokens(keys: Vec<Credential>) -> Map<u64, u64> {
+    if keys.len() <= DIRECT_TOKEN_LIMIT { return Map.new() }
+    let index: Map<u64, u64> = Map.with_capacity(keys.len())
+    for i in 0..keys.len() {
+        let token = keys[i].token
+        if token.is_empty() || token.len() > MAX_TOKEN_BYTES { continue }
+        let bucket = token_bucket(token)
+        // An out-of-range index marks a duplicate or digest prefix collision.
+        if index.replace(bucket, i).is_some() { index.insert(bucket, keys.len()) }
+    }
+    index
+}
+
 /// Local development provider. Reject ambiguous credentials, even across roles.
 pub layer StaticTokens(move keys: Vec<Credential>): Identity {
+    let index: Map<u64, u64> = index_tokens(keys)
+
     fn verify(token: str) -> Option<Principal> {
-        if token.is_empty() || token.len() > 512 { return .None }
+        if token.is_empty() || token.len() > MAX_TOKEN_BYTES { return .None }
+        if keys.len() > DIRECT_TOKEN_LIMIT {
+            let i = index.lookup(token_bucket(token)) ?? return .None
+            if i < keys.len() {
+                if !std.crypto.ct_eq(token, keys[i].token) { return .None }
+                return .Some(keys[i].principal.clone())
+            }
+        }
         let found: Option<Principal> = .None
         for key in keys {
             if std.crypto.ct_eq(token, key.token) {
@@ -82,30 +114,16 @@ priv fn single_bearer(req: http.Request) -> Option<str> {
     try { .Some(std.bytes.to_str(raw[start..end])?) } catch { std.Malformed { .. } => .None }
 }
 
-priv struct RoleGrant {
-    role: str,
-    methods: u16,
-}
-
-priv fn index_rules(rules: Vec<Rule>) -> Map<str, Vec<RoleGrant>> {
-    let table: Map<str, Vec<RoleGrant>> = Map.with_capacity(rules.len())
+priv fn index_rules(rules: Vec<Rule>) -> Map<str, Map<str, u16>> {
+    let table: Map<str, Map<str, u16>> = Map.with_capacity(rules.len())
     for rule in rules {
         let mask = method_bit(rule.method)
             | (if rule.allow_head && rule.method is .Get { method_bit(.Head) } else { 0u16 })
-        let idx = table.ensure_str(rule.pattern, Vec.new())
+        let idx = table.ensure_str(rule.pattern, Map.new())
         table.with_value_mut(idx, { mut grants =>
             for role in rule.roles {
-                let merged = for i in 0..grants.len() {
-                    if grants[i].role == role {
-                        grants[i].methods |= mask
-                        break true
-                    }
-                } else {
-                    false
-                }
-                if !merged {
-                    grants.push(RoleGrant { role: role.clone(), methods: mask })
-                }
+                let i = grants.ensure_str(role, 0u16)
+                grants.with_value_mut(i, { mut methods => methods |= mask })
             }
         })
     }
@@ -124,19 +142,14 @@ priv fn forbidden() -> http.Answered {
 
 /// Match the router's canonical path template and method. Missing grants deny.
 pub layer Roles(move rules: Vec<Rule>): Guard needs { Identity } {
-    let policy: Map<str, Vec<RoleGrant>> = index_rules(rules)
+    let policy: Map<str, Map<str, u16>> = index_rules(rules)
 
     fn authorize(req: http.Request) -> Principal fails { http.Answered } {
         let token = single_bearer(req) ?? fail challenge()
         let identity = Identity.verify(token) ?? fail challenge()
-        let bit = method_bit(req.method())
-        if policy.get_view_str(req.pattern) is .Some(grants) {
-            for grant in grants.view_of() {
-                if (grant.methods & bit) != 0u16 && grant.role == identity.role {
-                    return identity
-                }
-            }
-        }
-        fail forbidden()
+        let grants = policy.get_view_str(req.pattern) ?? fail forbidden()
+        let methods = grants.lookup_str(identity.role) ?? fail forbidden()
+        if (methods & method_bit(req.method())) == 0u16 { fail forbidden() }
+        identity
     }
 }
